@@ -9,6 +9,7 @@ export default defineConfig({
     viewportHeight: 800,
     video: false,
     screenshotOnRunFailure: true,
+    allowCypressEnv: false,
     defaultCommandTimeout: 10000,
     requestTimeout: 10000,
     responseTimeout: 30000,

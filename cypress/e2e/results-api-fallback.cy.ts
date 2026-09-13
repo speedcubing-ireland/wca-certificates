@@ -3,8 +3,8 @@
 /**
  * Tests for WCA API integration when WCIF has no embedded results.
  *
- * Podium data comes from live/podiums (or v0/podiums fallback); newcomer
- * certificates use v0/results.
+ * Podium and newcomer data prefer submitted v0/results, with the published
+ * podium summary and integrated live results available as fallbacks.
  */
 describe('WCA API integration', () => {
   beforeEach(() => {

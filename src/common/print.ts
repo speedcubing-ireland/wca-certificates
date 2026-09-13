@@ -156,6 +156,9 @@ export class PrintService {
   private getPersonsWithRole(wcif: WCIF, role: string): string {
     const persons = wcif.persons.filter(p => p.roles.includes(role));
     persons.sort((a, b) => a.name.localeCompare(b.name));
+    if (persons.length === 0) {
+      return '';
+    }
     if (persons.length === 1) {
       return this.formatName(persons[0].name);
     } else {
@@ -257,7 +260,7 @@ export class PrintService {
         certificates.push(...this.getUnofficialCertificates(eventId, wcif, unofficialPodiums));
         continue;
       }
-      const event = wcif.events.find(e => e.id === eventId);
+      const event = certificateData.events.find(e => e.id === eventId);
       if (!event?.hasPodiumResults) {
         certificates.push(...this.getBlankPodiumCertificates(wcif, eventId));
         continue;

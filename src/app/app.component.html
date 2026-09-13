@@ -193,7 +193,7 @@
                     </tr>
                   </thead>
                   <tbody>
-                    @for (event of wcif.events; track event.id) {
+                    @for (event of events; track event.id) {
                       <tr class="event-row"
                           (click)="toggleEventSelection(event, $event)"
                           [class.selected]="event.printCertificate">

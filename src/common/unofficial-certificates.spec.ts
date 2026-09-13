@@ -1,15 +1,13 @@
 import {Person} from '@wca/helpers';
-import {LoadedWCIF} from './types';
+import {WCIF} from './types';
 import type {Result as WcaApiResult} from '../wca-api/openapiClient';
 import {
   UNOFFICIAL_CERTIFICATE_DEFINITIONS,
   buildUnofficialPodiumStates,
   createUnofficialCertificateSelection,
 } from './unofficial-certificates';
-import {getPodiumWarning, podiumByFastestTime} from './podium';
 import {Result} from '@wca/helpers/lib/models/result';
 import {Event} from '@wca/helpers/lib/models/event';
-import {EventWithPodium} from './podium-data';
 
 function makeResult(overrides: Partial<Result> & {best?: number; average?: number} = {}): Result {
   return {
@@ -53,20 +51,13 @@ function makePerson(
   return {name, registrantId, wcaId, countryIso2, roles: [], registration: {status: 'accepted'}} as Person;
 }
 
-function makeLoadedWcif(events: Event[], persons: Person[]): LoadedWCIF {
-  const eventWithPodium = events.map(event => ({
-    ...event,
-    hasPodiumResults: false,
-    podiumFormat: null,
-    podiumSourceResults: [],
-  })) as EventWithPodium[];
-
+function makeWcif(events: Event[], persons: Person[]): WCIF {
   return {
     id: 'Test2024',
     name: 'Test Competition 2024',
     shortName: 'Test 2024',
     persons,
-    events: eventWithPodium,
+    events,
     schedule: {},
     competitorLimit: null,
     extensions: []
@@ -74,29 +65,105 @@ function makeLoadedWcif(events: Event[], persons: Person[]): LoadedWCIF {
 }
 
 describe('unofficial-certificates', () => {
-  describe('podiumByFastestTime', () => {
-    it('should order by primary time (average when set)', () => {
-      const a = makeResult({personId: 1, best: 900, average: 1000});
-      const b = makeResult({personId: 2, best: 800, average: 1100});
-      const c = makeResult({personId: 3, best: 950, average: 950});
-      const podium = podiumByFastestTime([a, b, c]);
-      expect(podium.length).toBe(3);
-      expect(podium[2].personId).toBe(3);
-      expect(podium[1].personId).toBe(1);
-      expect(podium[0].personId).toBe(2);
-    });
-  });
-
   describe('buildUnofficialPodiumStates', () => {
+    it('should use live WCIF results for both halves of a Dual Round', () => {
+      const persons = [
+        makePerson('First', 1, null),
+        makePerson('Second', 2, null),
+        makePerson('Third', 3, null)
+      ];
+      const wcif = makeWcif([{
+        id: '333',
+        rounds: [
+          {
+            id: '333-r1',
+            format: 'a',
+            advancementCondition: {type: 'percent', level: 100},
+            results: [
+              makeResult({personId: 1, best: 1800, average: 2000}),
+              makeResult({personId: 2, best: 2800, average: 3000}),
+            ],
+          },
+          {
+            id: '333-r2',
+            format: 'a',
+            advancementCondition: {type: 'ranking', level: 20},
+            results: [
+              makeResult({personId: 1, best: 1400, average: 1500}),
+              makeResult({personId: 3, best: 3800, average: 4000}),
+            ],
+          },
+          {id: '333-r3', format: 'a', results: []},
+        ]
+      } as unknown as Event], persons);
+
+      const state = buildUnofficialPodiumStates(wcif, [], '')[
+        UNOFFICIAL_CERTIFICATE_DEFINITIONS[0].id
+      ];
+
+      expect(state.hasSource).toBeTrue();
+      expect(state.format).toBe('a');
+      expect(state.podium.map(result => result.personId)).toEqual([3, 2, 1]);
+      expect(state.podium[2].average).toBe(1500);
+    });
+
+    it('should not merge an ordinary second round into the newcomer podium', () => {
+      const wcif = makeWcif([{
+        id: '333',
+        rounds: [
+          {
+            id: '333-r1',
+            format: 'a',
+            advancementCondition: {type: 'ranking', level: 20},
+            results: [makeResult({personId: 1, best: 1800, average: 2000})],
+          },
+          {
+            id: '333-r2',
+            format: 'a',
+            results: [makeResult({personId: 1, best: 800, average: 1000})],
+          },
+        ]
+      } as unknown as Event], [makePerson('New', 1, null)]);
+
+      const state = buildUnofficialPodiumStates(wcif, [], '')[
+        UNOFFICIAL_CERTIFICATE_DEFINITIONS[0].id
+      ];
+
+      expect(state.podium[0].average).toBe(2000);
+    });
+
+    it('should prefer submitted results over live WCIF results', () => {
+      const wcif = makeWcif([{
+        id: '333',
+        rounds: [{
+          id: '333-r1',
+          format: 'a',
+          results: [makeResult({personId: 1, best: 1800, average: 2000})],
+        }]
+      } as unknown as Event], [makePerson('New', 1, null)]);
+      const apiResults = [
+        makeApiResult({name: 'New', best: 800, average: 1000, wca_id: '', round_type_id: 'f'})
+      ];
+
+      const state = buildUnofficialPodiumStates(wcif, apiResults, '')[
+        UNOFFICIAL_CERTIFICATE_DEFINITIONS[0].id
+      ];
+
+      expect(state.podium[0].average).toBe(1000);
+    });
+
     it('should only include registrants without a WCA ID', () => {
       const persons = [
         makePerson('Old', 1, '2010OLD01'),
         makePerson('New', 2, null)
       ];
-      const wcif = makeLoadedWcif([{id: '333', rounds: []} as Event], persons);
+      const wcif = makeWcif([{
+        id: '333',
+        rounds: [{id: '333-r1', format: 'a', results: []}],
+      } as unknown as Event], persons);
       const apiResults = [
-        makeApiResult({name: 'Old', wca_id: '2010OLD01', best: 700, average: 800, pos: 1}),
-        makeApiResult({name: 'New', wca_id: '', best: 600, average: 700, pos: 2})
+        makeApiResult({name: 'Old', wca_id: '2010OLD01', best: 700, average: 800, pos: 1, round_type_id: 'f'}),
+        makeApiResult({name: 'New', wca_id: '', best: 600, average: 700, pos: 2, round_type_id: 'f'})
       ];
 
       const states = buildUnofficialPodiumStates(wcif, apiResults, '');
@@ -111,10 +178,13 @@ describe('unofficial-certificates', () => {
         makePerson('IE', 1, null, 'IE'),
         makePerson('US', 2, null, 'US')
       ];
-      const wcif = makeLoadedWcif([{id: '333', rounds: []} as Event], persons);
+      const wcif = makeWcif([{
+        id: '333',
+        rounds: [{id: '333-r1', format: 'a', results: []}],
+      } as unknown as Event], persons);
       const apiResults = [
-        makeApiResult({name: 'IE', country_iso2: 'IE', best: 800, average: 900, pos: 1}),
-        makeApiResult({name: 'US', country_iso2: 'US', best: 900, average: 1000, pos: 2})
+        makeApiResult({name: 'IE', country_iso2: 'IE', best: 800, average: 900, pos: 1, round_type_id: 'f'}),
+        makeApiResult({name: 'US', country_iso2: 'US', best: 900, average: 1000, pos: 2, round_type_id: 'f'})
       ];
 
       const states = buildUnofficialPodiumStates(wcif, apiResults, 'IE');
@@ -124,7 +194,19 @@ describe('unofficial-certificates', () => {
     });
 
     it('should merge best results across first and second rounds', () => {
-      const wcif = makeLoadedWcif([{id: '333', rounds: []} as Event], [
+      const wcif = makeWcif([{
+        id: '333',
+        rounds: [
+          {
+            id: '333-r1',
+            format: 'a',
+            advancementCondition: {type: 'percent', level: 100},
+            results: [],
+          },
+          {id: '333-r2', format: 'a', results: []},
+          {id: '333-r3', format: 'a', results: []},
+        ]
+      } as unknown as Event], [
         makePerson('Old', 1, '2010OLD01'),
         makePerson('New', 2, null)
       ]);
@@ -137,6 +219,66 @@ describe('unofficial-certificates', () => {
 
       const states = buildUnofficialPodiumStates(wcif, apiResults, '');
       expect(states[UNOFFICIAL_CERTIFICATE_DEFINITIONS[0].id].podium[0].average).toBe(950);
+    });
+
+    it('should include final round results in a published two-round Dual Round', () => {
+      const wcif = makeWcif([{
+        id: '333',
+        rounds: [
+          {
+            id: '333-r1',
+            format: 'a',
+            advancementCondition: {type: 'percent', level: 100},
+            results: [],
+          },
+          {id: '333-r2', format: 'a', results: []},
+        ]
+      } as unknown as Event], [makePerson('New', 1, null)]);
+      const apiResults = [
+        makeApiResult({name: 'New', average: 2000, round_type_id: '1'}),
+        makeApiResult({name: 'New', average: 1500, round_type_id: 'f'}),
+      ];
+
+      const state = buildUnofficialPodiumStates(wcif, apiResults, '')[
+        UNOFFICIAL_CERTIFICATE_DEFINITIONS[0].id
+      ];
+
+      expect(state.podium[0].average).toBe(1500);
+    });
+
+    it('should include newcomers whose WCA IDs were assigned during the competition', () => {
+      const wcif = makeWcif([{
+        id: '333',
+        rounds: [{
+          id: '333-r1',
+          format: 'a',
+          results: [makeResult({personId: 1, best: 1800, average: 2000})],
+        }],
+      } as unknown as Event], [makePerson('New', 1, '2024NEW01')]);
+
+      const state = buildUnofficialPodiumStates(wcif, [], '', ['2024NEW01'])[
+        UNOFFICIAL_CERTIFICATE_DEFINITIONS[0].id
+      ];
+
+      expect(state.podium.map(result => result.personId)).toEqual([1]);
+    });
+
+    it('should not guess a newcomer podium when assigned IDs could not be verified', () => {
+      const wcif = makeWcif([{
+        id: '333',
+        rounds: [{
+          id: '333-r1',
+          format: 'a',
+          results: [makeResult({personId: 1, best: 1800, average: 2000})],
+        }],
+      } as unknown as Event], [makePerson('Possibly New', 1, '2024NEW01')]);
+
+      const state = buildUnofficialPodiumStates(wcif, [], '', null)[
+        UNOFFICIAL_CERTIFICATE_DEFINITIONS[0].id
+      ];
+
+      expect(state.hasSource).toBeFalse();
+      expect(state.podium).toEqual([]);
     });
   });
 
@@ -152,13 +294,6 @@ describe('unofficial-certificates', () => {
         UNOFFICIAL_CERTIFICATE_DEFINITIONS.map(definition => definition.id)
       );
       expect(Object.values(selection)).toEqual(jasmine.arrayWithExactContents([false]));
-    });
-
-    it('should mirror official podium messages', () => {
-      expect(getPodiumWarning(0)).toBe('Not available yet');
-      expect(getPodiumWarning(1)).toBe('Only 1 person on the podium!');
-      expect(getPodiumWarning(2)).toBe('Only 2 persons on the podium!');
-      expect(getPodiumWarning(3)).toBe('');
     });
   });
 });

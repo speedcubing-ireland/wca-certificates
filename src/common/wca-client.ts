@@ -3,8 +3,10 @@ import {client} from '../wca-api/openapiClient/client.gen';
 import {environment} from '../environments/environment';
 
 let authInterceptorRegistered = false;
+let accessTokenProvider: (() => string | null) | undefined;
 
 export function configureWcaClient(getAccessToken?: () => string | null): void {
+  accessTokenProvider = getAccessToken;
   client.setConfig({
     baseUrl: `${environment.wcaUrl}/api`,
     headers: {
@@ -12,9 +14,9 @@ export function configureWcaClient(getAccessToken?: () => string | null): void {
     },
   });
 
-  if (getAccessToken && !authInterceptorRegistered) {
+  if (!authInterceptorRegistered) {
     client.interceptors.request.use((request) => {
-      const token = getAccessToken();
+      const token = accessTokenProvider?.();
       if (token) {
         request.headers.set('Authorization', `Bearer ${token}`);
       }

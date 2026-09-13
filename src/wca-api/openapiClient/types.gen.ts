@@ -4,6 +4,10 @@ export type ClientOptions = {
     baseUrl: 'https://www.worldcubeassociation.org/api' | (string & {});
 };
 
+export type PersonCompetition = {
+    id: string;
+};
+
 export type WcifAttemptResult = number;
 
 export type WcifRanking = number;
@@ -199,3 +203,21 @@ export type ResultsByCompetitionResponses = {
 };
 
 export type ResultsByCompetitionResponse = ResultsByCompetitionResponses[keyof ResultsByCompetitionResponses];
+
+export type PersonCompetitionsData = {
+    body?: never;
+    path: {
+        wcaId: string;
+    };
+    query?: never;
+    url: '/v0/persons/{wcaId}/competitions';
+};
+
+export type PersonCompetitionsResponses = {
+    /**
+     * Successful Response
+     */
+    200: Array<PersonCompetition>;
+};
+
+export type PersonCompetitionsResponse = PersonCompetitionsResponses[keyof PersonCompetitionsResponses];

@@ -1,29 +1,36 @@
 import {TestBed} from '@angular/core/testing';
 import {HttpTestingController, provideHttpClientTesting} from '@angular/common/http/testing';
 import {provideHttpClient} from '@angular/common/http';
-import {ApiService} from './api';
+import {ApiService, WCA_RESULTS_CLIENT, WcaResultsClient} from './api';
 import {AuthService} from './auth';
 import {signal} from '@angular/core';
 import {environment} from '../environments/environment';
 import {WCIF} from './types';
-import * as wcaOpenApi from '../wca-api/openapiClient';
 
 describe('ApiService', () => {
   let service: ApiService;
   let httpMock: HttpTestingController;
   let mockAccessToken: ReturnType<typeof signal<string | null>>;
+  let mockWcaResultsClient: jasmine.SpyObj<WcaResultsClient>;
 
   const API_BASE = 'https://raw.githubusercontent.com/speedcubing-ireland/wca-analysis/api';
   const WCA_BASE = environment.wcaUrl;
 
   beforeEach(() => {
     mockAccessToken = signal<string | null>('test-token');
+    mockWcaResultsClient = jasmine.createSpyObj<WcaResultsClient>('WcaResultsClient', [
+      'getLivePodiums',
+      'getCompetitionPodiums',
+      'getCompetitionResults',
+      'getPersonCompetitions',
+    ]);
 
     TestBed.configureTestingModule({
       providers: [
         provideHttpClient(),
         provideHttpClientTesting(),
         ApiService,
+        {provide: WCA_RESULTS_CLIENT, useValue: mockWcaResultsClient},
         {provide: AuthService, useValue: {getValidAccessToken: () => mockAccessToken()}}
       ]
     });
@@ -273,17 +280,31 @@ describe('ApiService', () => {
       req.flush(mockWcif);
     });
 
-    it('should throw error when not authenticated', () => {
+    it('should emit an error when not authenticated', (done) => {
       mockAccessToken.set(null);
-      expect(() => service.getWcif('TestComp2024')).toThrowError('Not authenticated');
+      service.getWcif('TestComp2024').subscribe({
+        next: () => fail('Expected authentication error'),
+        error: error => {
+          expect(error.message).toBe('Not authenticated');
+          done();
+        },
+      });
     });
   });
 
   describe('WCA OpenAPI endpoints', () => {
     it('should map live podiums response data', (done) => {
-      spyOn(wcaOpenApi, 'livePodiums').and.returnValue(
-        Promise.resolve({data: [{id: '333-r1'}]}) as ReturnType<typeof wcaOpenApi.livePodiums>
-      );
+      mockWcaResultsClient.getLivePodiums.and.resolveTo({data: [{
+        id: '333-r1',
+        format: 'a',
+        scrambleSetCount: 1,
+        scrambleSets: [],
+        extensions: [],
+        results: [],
+        competitors: [],
+        round_id: 1,
+        state_hash: '',
+      }]});
 
       service.getLivePodiums('TestComp2024').subscribe(result => {
         expect(result.data.length).toBe(1);
@@ -295,9 +316,10 @@ describe('ApiService', () => {
 
     it('should return error outcome when live podiums request fails', (done) => {
       spyOn(console, 'error');
-      spyOn(wcaOpenApi, 'livePodiums').and.returnValue(
-        Promise.reject({status: 500}) as ReturnType<typeof wcaOpenApi.livePodiums>
-      );
+      mockWcaResultsClient.getLivePodiums.and.resolveTo({
+        error: {message: 'Server error'},
+        response: new Response(null, {status: 500}),
+      });
 
       service.getLivePodiums('TestComp2024').subscribe(result => {
         expect(result.data).toEqual([]);
@@ -309,14 +331,36 @@ describe('ApiService', () => {
 
     it('should return not_found outcome for 404 without logging an error', (done) => {
       spyOn(console, 'error');
-      spyOn(wcaOpenApi, 'competitionPodiums').and.returnValue(
-        Promise.reject({status: 404}) as ReturnType<typeof wcaOpenApi.competitionPodiums>
-      );
+      mockWcaResultsClient.getCompetitionPodiums.and.resolveTo({
+        error: {message: 'Not found'},
+        response: new Response(null, {status: 404}),
+      });
 
       service.getCompetitionPodiums('TestComp2024').subscribe(result => {
         expect(result.data).toEqual([]);
         expect(result.outcome).toBe('not_found');
         expect(console.error).not.toHaveBeenCalled();
+        done();
+      });
+    });
+
+    it('should recognize an assigned WCA ID at the persons first competition', (done) => {
+      mockWcaResultsClient.getPersonCompetitions.and.resolveTo({data: [{id: 'TestComp2024'}]});
+      const wcif = {
+        id: 'TestComp2024',
+        schedule: {startDate: '2024-06-15'},
+        persons: [{
+          name: 'New Person',
+          registrantId: 1,
+          wcaId: '2024PERS01',
+          countryIso2: 'IE',
+          roles: [],
+          registration: {status: 'accepted', eventIds: ['333']},
+        }],
+      } as unknown as WCIF;
+
+      service['getAssignedNewcomerWcaIds'](wcif).subscribe(result => {
+        expect(result).toEqual({data: ['2024PERS01'], outcome: 'ok'});
         done();
       });
     });

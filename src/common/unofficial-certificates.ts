@@ -1,13 +1,15 @@
 import {Result} from '@wca/helpers/lib/models/result';
 import type {Result as WcaApiResult} from '../wca-api/openapiClient';
-import {LoadedWCIF, WCIF} from './types';
-import {compareByPrimaryTime, getPodiumWarning, podiumByFastestTime} from './podium';
+import {WCIF} from './types';
+import {bestResultsPerPerson, getPodiumWarning, podiumByRanking, rankResultsByFormat} from './podium';
 import {
   buildPersonIndex,
   filterPodiumResults,
   mapApiResultsToPodiumResults,
+  mapWcifResultsToPodiumResults,
   PodiumResult,
 } from './podium-data';
+import {getFirstRoundGroup, getRoundTypeId} from './rounds';
 
 /** Internal id passed to PrintService with official event ids */
 export const UNOFFICIAL_FASTEST_NEWCOMER_333_R1 = 'unofficial:fastest-newcomer-333-r1';
@@ -24,9 +26,10 @@ export interface UnofficialCertificateDefinition {
   eventIdForFormat: string;
   certificateEventName: string;
   buildState: (
-    wcif: LoadedWCIF,
+    wcif: WCIF,
     apiResults: WcaApiResult[],
-    countriesFilter: string
+    countriesFilter: string,
+    assignedNewcomerWcaIds: string[] | null
   ) => UnofficialPodiumState;
 }
 
@@ -34,86 +37,59 @@ export function isUnofficialCertificateId(id: string): boolean {
   return id.startsWith('unofficial:');
 }
 
-interface Newcomer333RoundResults {
-  firstRound: WcaApiResult[];
-  secondRound: WcaApiResult[];
-  anyRound: WcaApiResult[];
+interface Newcomer333Source {
+  format: string;
+  results: PodiumResult[];
 }
 
-function selectNewcomer333RoundResults(apiResults: WcaApiResult[]): Newcomer333RoundResults {
-  const firstRound: WcaApiResult[] = [];
-  const secondRound: WcaApiResult[] = [];
-
-  for (const result of apiResults) {
-    if (result.event_id !== '333' || result.best <= 0) {
-      continue;
-    }
-    if (result.round_type_id === '1') {
-      firstRound.push(result);
-    } else if (result.round_type_id === '2') {
-      secondRound.push(result);
-    }
-  }
-
-  return {
-    firstRound,
-    secondRound,
-    anyRound: firstRound.concat(secondRound),
-  };
-}
-
-function mergeBestApiResultsPerPerson(results: WcaApiResult[]): WcaApiResult[] {
-  const sorted = [...results].sort(compareByPrimaryTime);
-  const seenKeys = new Set<string>();
-  const merged: WcaApiResult[] = [];
-
-  for (const result of sorted) {
-    const key = result.wca_id || result.name;
-    if (seenKeys.has(key)) {
-      continue;
-    }
-    seenKeys.add(key);
-    merged.push(result);
-  }
-
-  return merged;
-}
-
-function computeFastestNewcomer333Podium(
+function getNewcomer333Source(
   wcif: WCIF,
-  apiResults: WcaApiResult[],
-  countriesFilter: string
-): PodiumResult[] {
+  apiResults: WcaApiResult[]
+): Newcomer333Source | null {
+  const event = wcif.events.find(candidate => candidate.id === '333');
+  const rounds = getFirstRoundGroup(event);
+  const format = rounds[0]?.format;
+  if (!event || !format) return null;
+
   const personIndex = buildPersonIndex(wcif);
-  const {firstRound, secondRound} = selectNewcomer333RoundResults(apiResults);
+  const wcifResults = mapWcifResultsToPodiumResults(
+    rounds.flatMap(round => round.results ?? []),
+    personIndex
+  );
+  const roundTypeIds = rounds.map((round, index) =>
+    getRoundTypeId(round, index + 1, event.rounds.length));
+  const publishedResults = mapApiResultsToPodiumResults(
+    apiResults.filter(result =>
+      result.event_id === '333' && roundTypeIds.includes(result.round_type_id)),
+    personIndex
+  );
+  const results = (publishedResults.length ? publishedResults : wcifResults)
+    .filter(result => result.best > 0);
 
-  const mergedApiResults = secondRound.length
-    ? mergeBestApiResultsPerPerson(firstRound.concat(secondRound))
-    : firstRound;
-
-  const newcomers = mapApiResultsToPodiumResults(mergedApiResults, personIndex)
-    .filter(result => personIndex.isNewcomer(result.personId));
-
-  return podiumByFastestTime(filterPodiumResults(newcomers, countriesFilter)) as PodiumResult[];
+  return results.length
+    ? {format, results: bestResultsPerPerson(results, format)}
+    : null;
 }
 
 function buildFastestNewcomer333State(
-  wcif: LoadedWCIF,
+  wcif: WCIF,
   apiResults: WcaApiResult[],
-  countriesFilter: string
+  countriesFilter: string,
+  assignedNewcomerWcaIds: string[] | null
 ): UnofficialPodiumState {
-  const {anyRound} = selectNewcomer333RoundResults(apiResults);
-  const hasSource = anyRound.length > 0;
-  const format = anyRound[0]?.format_id ?? null;
-
-  if (!hasSource) {
+  if (assignedNewcomerWcaIds === null) {
     return {hasSource: false, format: null, podium: []};
   }
+  const source = getNewcomer333Source(wcif, apiResults);
+  if (!source) return {hasSource: false, format: null, podium: []};
 
+  const personIndex = buildPersonIndex(wcif, assignedNewcomerWcaIds);
+  const newcomers = source.results.filter(result => personIndex.isNewcomer(result.personId));
+  const eligibleResults = filterPodiumResults(newcomers, countriesFilter);
   return {
     hasSource: true,
-    format,
-    podium: computeFastestNewcomer333Podium(wcif, apiResults, countriesFilter),
+    format: source.format,
+    podium: podiumByRanking(rankResultsByFormat(eligibleResults, source.format)),
   };
 }
 
@@ -139,14 +115,15 @@ export function createUnofficialCertificateSelection(): Record<string, boolean> 
 }
 
 export function buildUnofficialPodiumStates(
-  wcif: LoadedWCIF,
+  wcif: WCIF,
   apiResults: WcaApiResult[],
-  countriesFilter: string
+  countriesFilter: string,
+  assignedNewcomerWcaIds: string[] | null = []
 ): Record<string, UnofficialPodiumState> {
   return Object.fromEntries(
     UNOFFICIAL_CERTIFICATE_DEFINITIONS.map(definition => [
       definition.id,
-      definition.buildState(wcif, apiResults, countriesFilter),
+      definition.buildState(wcif, apiResults, countriesFilter, assignedNewcomerWcaIds),
     ])
   );
 }

@@ -209,19 +209,19 @@ export class AppComponent {
   private processCompetitionSources(sources: CompetitionApiSources) {
     this.loading = false;
     try {
+      this.wcif = sources.wcif;
+      this.autoLoadTemplate();
       this.certificateData = buildCompetitionCertificateData(
         sources,
         this.printService.countries
       );
-      this.wcif = this.certificateData.wcif;
-      this.events = this.certificateData.wcif.events;
+      this.events = this.certificateData.events;
 
       if (this.certificateData.apiLoadErrors.length) {
         console.warn('Some competition data failed to load:', this.certificateData.apiLoadErrors);
       }
 
       this.state = 'PRINT';
-      this.autoLoadTemplate();
       this.recomputeWarnings();
     } catch (error) {
       this.loading = false;
@@ -264,7 +264,7 @@ export class AppComponent {
     }
 
     const countriesFilter = this.printService.countries;
-    this.eventWarnings = computeEventWarnings(this.certificateData.wcif.events, countriesFilter);
+    this.eventWarnings = computeEventWarnings(this.certificateData.events, countriesFilter);
     this.unofficialWarnings = computeUnofficialWarnings(this.certificateData.unofficialPodiums);
   }
 

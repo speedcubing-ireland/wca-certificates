@@ -40,6 +40,28 @@ function makePodiumResult(
   return {ranking, best, average, personId, attempts: [], countryIso2};
 }
 
+function makeApiResult(overrides: Partial<WcaApiResult>): WcaApiResult {
+  return {
+    id: 1,
+    pos: 1,
+    best: 800,
+    average: 900,
+    name: 'Competitor',
+    country_iso2: 'IE',
+    competition_id: 'Test2024',
+    event_id: '333',
+    round_type_id: 'f',
+    format_id: 'a',
+    wca_id: '2010COMP01',
+    attempts: [900],
+    best_index: 0,
+    worst_index: 0,
+    regional_single_record: null,
+    regional_average_record: null,
+    ...overrides,
+  };
+}
+
 describe('podium-data', () => {
   it('should parse event ids from round ids', () => {
     expect(parseEventIdFromRoundId('333-r1')).toBe('333');
@@ -95,24 +117,13 @@ describe('podium-data', () => {
   });
 
   it('should fall back to published podiums when live podiums are unavailable', () => {
-    const published: WcaApiResult[] = [{
-      id: 1,
-      pos: 1,
+    const published = [makeApiResult({
       best: 700,
       average: 800,
       name: 'Bob',
-      country_iso2: 'IE',
-      competition_id: 'Test2024',
       event_id: '222',
-      round_type_id: 'f',
-      format_id: 'a',
       wca_id: '2010BOB01',
-      attempts: [800],
-      best_index: 0,
-      worst_index: 0,
-      regional_single_record: null,
-      regional_average_record: null
-    }];
+    })];
 
     const wcif = makeWcif(
       [{id: '222', rounds: [{id: '222-r1', format: 'a', results: []}]} as Event],
@@ -127,6 +138,193 @@ describe('podium-data', () => {
 
     expect(podiumData.hasPodiumResults).toBeTrue();
     expect(podiumData.podiumSourceResults[0].personId).toBe(2);
+  });
+
+  it('should prefer full submitted results over the submitted podium summary', () => {
+    const persons = [
+      makePerson('Summary Winner', 1, '2010SUMM01'),
+      makePerson('Official Winner', 2, '2010OFFI01'),
+    ];
+    const event = {
+      id: '222',
+      rounds: [{id: '222-r1', format: 'a', results: []}],
+    } as Event;
+    const submittedPodium = [makeApiResult({
+      name: 'Summary Winner',
+      wca_id: '2010SUMM01',
+      event_id: '222',
+      average: 800,
+    })];
+    const submittedResults = [makeApiResult({
+      name: 'Official Winner',
+      wca_id: '2010OFFI01',
+      event_id: '222',
+      average: 900,
+    })];
+
+    const podiumData = buildEventPodiumData(
+      event,
+      [],
+      submittedPodium,
+      buildPersonIndex(makeWcif([event], persons)),
+      submittedResults
+    );
+
+    expect(podiumData.podiumSourceResults.map(result => result.personId)).toEqual([2]);
+  });
+
+  it('should combine and globally rank both WCIF halves of a Dual Round final', () => {
+    const persons = [
+      makePerson('First Half Winner', 1, '2010ONE01'),
+      makePerson('Second Half Winner', 2, '2010TWO01'),
+      makePerson('Repeated Competitor', 3, '2010THR01'),
+    ];
+    const event = {
+      id: '222',
+      rounds: [
+        {
+          id: '222-r1',
+          format: 'a',
+          advancementCondition: {type: 'percent', level: 100},
+          results: [
+            makePodiumResult(1, 120, 220, 1),
+            makePodiumResult(2, 140, 280, 3),
+          ],
+        },
+        {
+          id: '222-r2',
+          format: 'a',
+          results: [
+            makePodiumResult(1, 130, 240, 2),
+            makePodiumResult(2, 110, 260, 3),
+          ],
+        },
+      ],
+    } as unknown as Event;
+
+    const podiumData = buildEventPodiumData(
+      event,
+      [],
+      [],
+      buildPersonIndex(makeWcif([event], persons))
+    );
+
+    expect(podiumData.podiumSourceResults.map(result => [result.personId, result.ranking])).toEqual([
+      [1, 1],
+      [2, 2],
+      [3, 3],
+    ]);
+    expect(podiumData.podiumSourceResults.find(result => result.personId === 3)?.average).toBe(260);
+  });
+
+  it('should globally rerank published Dual Round podium results', () => {
+    const persons = [
+      makePerson('Lucas', 17, '2010LUCA01'),
+      makePerson('Vihaan', 43, '2010VIH01'),
+      makePerson('Adam', 26, '2010ADAM01'),
+    ];
+    const published = [
+      makeApiResult({name: 'Adam', wca_id: '2010ADAM01', event_id: '222', round_type_id: 'f', pos: 2, best: 209, average: 305}),
+      makeApiResult({name: 'Lucas', wca_id: '2010LUCA01', event_id: '222', round_type_id: '1', pos: 1, best: 109, average: 222}),
+      makeApiResult({name: 'Vihaan', wca_id: '2010VIH01', event_id: '222', round_type_id: 'f', pos: 1, best: 212, average: 272}),
+    ];
+    const event = {id: '222', rounds: []} as Event;
+
+    const podiumData = buildEventPodiumData(
+      event,
+      [],
+      published,
+      buildPersonIndex(makeWcif([event], persons))
+    );
+
+    expect(podiumData.podiumSourceResults.map(result => [result.personId, result.ranking])).toEqual([
+      [17, 1],
+      [43, 2],
+      [26, 3],
+    ]);
+  });
+
+  it('should use the event format when reranking published Dual Round results', () => {
+    const persons = [
+      makePerson('Ryan', 50, '2010RYAN01'),
+      makePerson('Colm', 51, '2010COLM01'),
+      makePerson('Simon', 3, '2010SIMO01'),
+    ];
+    const published = [
+      makeApiResult({name: 'Simon', wca_id: '2010SIMO01', event_id: '333bf', round_type_id: 'f', format_id: '5', pos: 2, best: 3484, average: -1}),
+      makeApiResult({name: 'Colm', wca_id: '2010COLM01', event_id: '333bf', round_type_id: '1', format_id: '5', pos: 2, best: 2393, average: -1}),
+      makeApiResult({name: 'Ryan', wca_id: '2010RYAN01', event_id: '333bf', round_type_id: '1', format_id: '5', pos: 1, best: 2193, average: 2465}),
+    ];
+    const event = {id: '333bf', rounds: []} as Event;
+
+    const podiumData = buildEventPodiumData(
+      event,
+      [],
+      published,
+      buildPersonIndex(makeWcif([event], persons))
+    );
+
+    expect(podiumData.podiumSourceResults.map(result => [result.personId, result.ranking])).toEqual([
+      [50, 1],
+      [51, 2],
+      [3, 3],
+    ]);
+  });
+
+  it('should keep one globally ranked result when a published Dual Round contains the same person twice', () => {
+    const person = makePerson('Lucas', 17, '2010LUCA01');
+    const published = [
+      makeApiResult({name: 'Lucas', wca_id: '2010LUCA01', event_id: '222', round_type_id: '1', pos: 1, best: 109, average: 222}),
+      makeApiResult({name: 'Lucas', wca_id: '2010LUCA01', event_id: '222', round_type_id: 'f', pos: 1, best: 150, average: 250}),
+    ];
+    const event = {id: '222', rounds: []} as Event;
+
+    const podiumData = buildEventPodiumData(
+      event,
+      [],
+      published,
+      buildPersonIndex(makeWcif([event], [person]))
+    );
+
+    expect(podiumData.podiumSourceResults.length).toBe(1);
+    expect(podiumData.podiumSourceResults[0].average).toBe(222);
+  });
+
+  it('should use all WCIF finalists so a country podium is not limited to the global top three', () => {
+    const persons = [
+      makePerson('Global First', 1, '2010ONE01'),
+      makePerson('Global Second', 2, '2010TWO01'),
+      makePerson('Irish First', 3, '2010THR01'),
+      makePerson('Irish Second', 4, '2010FOU01'),
+      makePerson('Irish Third', 5, '2010FIV01'),
+    ];
+    persons[0].countryIso2 = 'US';
+    persons[1].countryIso2 = 'GB';
+    const event = {
+      id: '333',
+      rounds: [{
+        id: '333-r1',
+        format: 'a',
+        results: [
+          makePodiumResult(1, 700, 800, 1),
+          makePodiumResult(2, 800, 900, 2),
+          makePodiumResult(3, 900, 1000, 3),
+          makePodiumResult(4, 1000, 1100, 4),
+          makePodiumResult(5, 1100, 1200, 5),
+        ],
+      }],
+    } as Event;
+    const wcif = makeWcif([event], persons);
+
+    const podiumData = buildEventPodiumData(
+      event,
+      [],
+      [],
+      buildPersonIndex(wcif)
+    );
+    const irishPodium = derivePodiumPlaces(podiumData.podiumSourceResults, 'ie');
+
+    expect(irishPodium.map(result => result.personId)).toEqual([5, 4, 3]);
   });
 
   it('should attach podium data to wcif events immutably', () => {

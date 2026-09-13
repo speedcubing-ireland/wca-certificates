@@ -68,8 +68,34 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Results"
+  /v0/persons/{wcaId}/competitions:
+    get:
+      summary: Returns competitions attended by a person
+      operationId: personCompetitions
+      parameters:
+        - name: wcaId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PersonCompetition"
 components:
   schemas:
+    PersonCompetition:
+      type: object
+      required:
+        - id
+      properties:
+        id:
+          type: string
     WcifAttemptResult:
       type: integer
     WcifRanking:

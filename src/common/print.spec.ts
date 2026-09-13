@@ -3,7 +3,6 @@ import {PrintService, DEFAULT_CERTIFICATE_JSON} from './print';
 import {Certificate} from './certificate';
 import {WCIF} from './types';
 import {getUnofficialCertificateDefinition, UNOFFICIAL_FASTEST_NEWCOMER_333_R1} from './unofficial-certificates';
-import {EventWithPodium} from './podium-data';
 import type {Result as WcaApiResult} from '../wca-api/openapiClient';
 import {buildCompetitionCertificateData, CompetitionCertificateData} from './competition-certificate-data';
 import {Person} from '@wca/helpers';
@@ -169,6 +168,10 @@ describe('PrintService', () => {
     function getPersonsWithRole(wcif: WCIF, role: string): string {
       return service['getPersonsWithRole'](wcif, role);
     }
+
+    it('should return an empty string when nobody has the role', () => {
+      expect(getPersonsWithRole(makeWcif([]), 'delegate')).toBe('');
+    });
 
     it('should return single delegate name', () => {
       const wcif = makeWcif([makePerson('John Doe', 1, ['delegate'])]);
@@ -395,6 +398,7 @@ describe('PrintService', () => {
         livePodiums: {data: [], outcome: 'ok'},
         publishedPodiums: {data: [], outcome: 'ok'},
         competitionResults: {data: apiResults, outcome: 'ok'},
+        assignedNewcomerWcaIds: {data: [], outcome: 'ok'},
       }, '');
     }
 
@@ -416,7 +420,7 @@ describe('PrintService', () => {
         country_iso2: 'IE',
         competition_id: 'Test2024',
         event_id: '333',
-        round_type_id: '1',
+        round_type_id: 'f',
         format_id: 'a',
         wca_id: '',
         attempts: [900],
@@ -464,16 +468,16 @@ describe('PrintService', () => {
         makePerson('Delegate One', 1, ['delegate']),
         makePerson('Organizer One', 2, ['organizer'])
       ]);
-      const event = makeEvent('333') as EventWithPodium;
-      event.hasPodiumResults = true;
-      event.podiumFormat = 'a';
-      event.podiumSourceResults = [makeResult({personId: 1, ranking: 1, best: 800})];
+      const event = makeEvent('333');
+      event.rounds[0].results = [makeResult({personId: 1, ranking: 1, best: 800})];
       wcif.events = [event];
 
       const certificates = getCertificates(['333'], wcif);
 
-      expect(certificates.length).toBe(0);
-      expect(window.alert).toHaveBeenCalled();
+      expect(certificates.length).toBe(1);
+      expect(certificates[0].name).toBe('Delegate One');
+      expect(certificates[0].result).toBe('8.00');
+      expect(window.alert).not.toHaveBeenCalled();
     });
 
     it('should generate fastest newcomer certs with certificate event title', () => {

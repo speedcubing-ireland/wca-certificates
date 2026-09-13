@@ -1,20 +1,43 @@
 import {Result} from '@wca/helpers/lib/models/result';
-import {Helpers} from './helpers';
+export function compareByFormat(
+  a: Pick<Result, 'best' | 'average'>,
+  b: Pick<Result, 'best' | 'average'>,
+  format: string
+): number {
+  const averageRanked = format === 'a' || format === 'm';
+  if (averageRanked) {
+    const aHasAverage = a.average > 0;
+    const bHasAverage = b.average > 0;
+    if (aHasAverage !== bHasAverage) return aHasAverage ? -1 : 1;
+    if (aHasAverage && a.average !== b.average) return a.average - b.average;
+  }
 
-export function primaryTime(result: Pick<Result, 'best' | 'average'>): number {
-  return result.average > 0 ? result.average : result.best;
+  const aHasBest = a.best > 0;
+  const bHasBest = b.best > 0;
+  if (aHasBest !== bHasBest) return aHasBest ? -1 : 1;
+  return aHasBest ? a.best - b.best : 0;
 }
 
-export function compareByPrimaryTime(
-  a: Pick<Result, 'best' | 'average'>,
-  b: Pick<Result, 'best' | 'average'>
-): number {
-  const aTime = primaryTime(a);
-  const bTime = primaryTime(b);
-  if (aTime !== bTime) {
-    return aTime - bTime;
-  }
-  return a.best - b.best;
+export function bestResultsPerPerson<T extends Result>(results: T[], format: string): T[] {
+  const seenPersonIds = new Set<number>();
+  return [...results]
+    .sort((a, b) => compareByFormat(a, b, format))
+    .filter(result => {
+      if (seenPersonIds.has(result.personId)) return false;
+      seenPersonIds.add(result.personId);
+      return true;
+    });
+}
+
+export function rankResultsByFormat<T extends Result>(results: T[], format: string): T[] {
+  const sorted = [...results].sort((a, b) => compareByFormat(a, b, format));
+  let ranking = 1;
+  return sorted.map((result, index) => {
+    if (index > 0 && compareByFormat(result, sorted[index - 1], format) !== 0) {
+      ranking = index + 1;
+    }
+    return {...result, ranking};
+  });
 }
 
 export function getPodiumWarning(podiumLength: number, includeOverflowWarning = false): string {
@@ -32,13 +55,12 @@ export function getPodiumWarning(podiumLength: number, includeOverflowWarning = 
   }
 }
 
-export function podiumByRanking(results: Result[]): Result[] {
+export function podiumByRanking<T extends Result>(results: T[]): T[] {
   if (results.length === 0) {
     return [];
   }
 
-  const sorted = [...results];
-  Helpers.sortResultsByRanking(sorted);
+  const sorted = [...results].sort((a, b) => (a.ranking ?? Infinity) - (b.ranking ?? Infinity));
 
   const podium = sorted.slice(0, 3);
   if (podium.length === 3) {
@@ -50,36 +72,12 @@ export function podiumByRanking(results: Result[]): Result[] {
     }
   }
 
-  podium.forEach(result => {
-    result['rankingAfterFiltering'] = podium.filter(other => other.ranking < result.ranking).length + 1;
-  });
-
-  return podium.reverse();
-}
-
-export function podiumByFastestTime(results: Result[]): Result[] {
-  if (results.length === 0) {
-    return [];
-  }
-
-  const sorted = [...results].sort(compareByPrimaryTime);
-  const podium = sorted.slice(0, 3);
-  if (podium.length === 3) {
-    let index = 3;
-    const thirdTime = primaryTime(podium[2]);
-    while (index < sorted.length && primaryTime(sorted[index]) === thirdTime) {
-      podium.push(sorted[index]);
-      index++;
-    }
-  }
-
-  for (let index = 0; index < podium.length; index++) {
-    if (index > 0 && primaryTime(podium[index]) === primaryTime(podium[index - 1])) {
-      podium[index]['rankingAfterFiltering'] = podium[index - 1]['rankingAfterFiltering'];
-    } else {
-      podium[index]['rankingAfterFiltering'] = index + 1;
-    }
-  }
-
-  return podium.reverse();
+  return podium
+    .map(result => ({
+      ...result,
+      rankingAfterFiltering: podium.filter(other =>
+        (other.ranking ?? Infinity) < (result.ranking ?? Infinity)
+      ).length + 1,
+    }))
+    .reverse();
 }

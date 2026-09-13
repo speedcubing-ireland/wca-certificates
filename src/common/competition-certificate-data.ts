@@ -1,5 +1,5 @@
 import type {LiveRound, Result as WcaApiResult} from '../wca-api/openapiClient';
-import {LoadedWCIF, WCIF, WcaApiLoadOutcome} from './types';
+import {WCIF, WcaApiLoadOutcome} from './types';
 import {
   applyPodiumDataToEvents,
   EventWithPodium,
@@ -14,8 +14,10 @@ import {
 } from './unofficial-certificates';
 
 export interface CompetitionCertificateData {
-  wcif: LoadedWCIF;
+  wcif: WCIF;
+  events: EventWithPodium[];
   competitionResults: WcaApiResult[];
+  assignedNewcomerWcaIds: string[] | null;
   unofficialPodiums: Record<string, UnofficialPodiumState>;
   apiLoadErrors: string[];
 }
@@ -25,6 +27,7 @@ export interface CompetitionApiSources {
   livePodiums: WcaApiLoadOutcome<LiveRound[]>;
   publishedPodiums: WcaApiLoadOutcome<WcaApiResult[]>;
   competitionResults: WcaApiLoadOutcome<WcaApiResult[]>;
+  assignedNewcomerWcaIds: WcaApiLoadOutcome<string[]>;
 }
 
 function collectApiLoadErrors(sources: Omit<CompetitionApiSources, 'wcif'>): string[] {
@@ -38,6 +41,9 @@ function collectApiLoadErrors(sources: Omit<CompetitionApiSources, 'wcif'>): str
   if (sources.competitionResults.outcome === 'error') {
     errors.push('Failed to load competition results');
   }
+  if (sources.assignedNewcomerWcaIds.outcome === 'error') {
+    errors.push('Failed to verify assigned newcomer WCA IDs');
+  }
   return errors;
 }
 
@@ -48,15 +54,26 @@ export function buildCompetitionCertificateData(
   const livePodiums = sources.livePodiums.data;
   const publishedPodiums = sources.publishedPodiums.data;
   const competitionResults = sources.competitionResults.data;
-  const events = applyPodiumDataToEvents(sources.wcif, livePodiums, publishedPodiums);
+  const assignedNewcomerWcaIds = sources.assignedNewcomerWcaIds.outcome === 'ok'
+    ? sources.assignedNewcomerWcaIds.data
+    : null;
+  const events = applyPodiumDataToEvents(
+    sources.wcif,
+    livePodiums,
+    publishedPodiums,
+    competitionResults
+  );
 
   return {
-    wcif: {...sources.wcif, events},
+    wcif: sources.wcif,
+    events,
     competitionResults,
+    assignedNewcomerWcaIds,
     unofficialPodiums: buildUnofficialPodiumStates(
-      {...sources.wcif, events},
+      sources.wcif,
       competitionResults,
-      countriesFilter
+      countriesFilter,
+      assignedNewcomerWcaIds
     ),
     apiLoadErrors: collectApiLoadErrors(sources),
   };
@@ -71,7 +88,8 @@ export function applyCountriesFilter(
     unofficialPodiums: buildUnofficialPodiumStates(
       data.wcif,
       data.competitionResults,
-      countriesFilter
+      countriesFilter,
+      data.assignedNewcomerWcaIds
     ),
   };
 }

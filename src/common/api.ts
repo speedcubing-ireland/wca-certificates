@@ -1,7 +1,7 @@
-import {Injectable, inject} from '@angular/core';
+import {Injectable, InjectionToken, inject} from '@angular/core';
 import {HttpClient} from '@angular/common/http';
-import {Observable, forkJoin, from, of} from 'rxjs';
-import {map, catchError} from 'rxjs/operators';
+import {Observable, defer, forkJoin, of, throwError} from 'rxjs';
+import {map, catchError, switchMap} from 'rxjs/operators';
 import {environment} from '../environments/environment';
 import {AuthService} from './auth';
 import {
@@ -15,11 +15,36 @@ import {configureWcaClient, client, getWcaAuthHeaders} from './wca-client';
 import {
   competitionPodiums,
   livePodiums,
+  personCompetitions,
   resultsByCompetition,
   type LiveRound,
+  type PersonCompetition,
   type Result as WcaApiResult,
 } from '../wca-api/openapiClient';
 import type {CompetitionApiSources} from './competition-certificate-data';
+
+interface WcaClientResponse<T> {
+  data?: T;
+  error?: unknown;
+  response?: Response;
+}
+
+export interface WcaResultsClient {
+  getLivePodiums(competitionId: string): Promise<WcaClientResponse<LiveRound[]>>;
+  getCompetitionPodiums(competitionId: string): Promise<WcaClientResponse<WcaApiResult[]>>;
+  getCompetitionResults(competitionId: string): Promise<WcaClientResponse<WcaApiResult[]>>;
+  getPersonCompetitions(wcaId: string): Promise<WcaClientResponse<PersonCompetition[]>>;
+}
+
+export const WCA_RESULTS_CLIENT = new InjectionToken<WcaResultsClient>('WCA_RESULTS_CLIENT', {
+  providedIn: 'root',
+  factory: () => ({
+    getLivePodiums: competitionId => livePodiums({client, path: {competitionId}}),
+    getCompetitionPodiums: competitionId => competitionPodiums({client, path: {competitionId}}),
+    getCompetitionResults: competitionId => resultsByCompetition({client, path: {competitionId}}),
+    getPersonCompetitions: wcaId => personCompetitions({client, path: {wcaId}}),
+  }),
+});
 
 @Injectable({
   providedIn: 'root'
@@ -28,6 +53,7 @@ export class ApiService {
 
   private httpClient = inject(HttpClient);
   private authService = inject(AuthService);
+  private wcaResultsClient = inject(WCA_RESULTS_CLIENT);
 
   private ONE_YEAR = 365;
   private EIGHT_WEEKS = 56;
@@ -61,15 +87,21 @@ export class ApiService {
   }
 
   private callWcaApi<T>(
-    call: () => Promise<{data?: T}>,
+    call: () => Promise<WcaClientResponse<T>>,
     endpointName: string,
     emptyValue: T
   ): Observable<WcaApiLoadOutcome<T>> {
-    return from(call()).pipe(
-      map(response => ({
-        data: response.data ?? emptyValue,
-        outcome: 'ok' as const,
-      })),
+    return defer(call).pipe(
+      map(result => {
+        if (result.data !== undefined) {
+          return {data: result.data, outcome: 'ok' as const};
+        }
+        if (result.response?.status === 404) {
+          return {data: emptyValue, outcome: 'not_found' as const};
+        }
+        console.error(`WCA API ${endpointName} failed`, result.error);
+        return {data: emptyValue, outcome: 'error' as const};
+      }),
       catchError((error: {status?: number}) => {
         if (error?.status === 404) {
           return of({data: emptyValue, outcome: 'not_found' as const});
@@ -118,7 +150,7 @@ export class ApiService {
   getWcif(competitionId: string): Observable<WCIF> {
     const token = this.authService.getValidAccessToken();
     if (!token) {
-      throw new Error('Not authenticated');
+      return throwError(() => new Error('Not authenticated'));
     }
     return this.httpClient.get<WCIF>(
       `${environment.wcaUrl}/api/v0/competitions/${competitionId}/wcif/`,
@@ -127,17 +159,53 @@ export class ApiService {
   }
 
   loadCompetitionApiSources(competitionId: string): Observable<CompetitionApiSources> {
-    return forkJoin({
-      wcif: this.getWcif(competitionId),
-      livePodiums: this.getLivePodiums(competitionId),
-      publishedPodiums: this.getCompetitionPodiums(competitionId),
-      competitionResults: this.getCompetitionResults(competitionId),
-    });
+    return this.getWcif(competitionId).pipe(
+      switchMap(wcif => forkJoin({
+        wcif: of(wcif),
+        livePodiums: this.getLivePodiums(competitionId),
+        publishedPodiums: this.getCompetitionPodiums(competitionId),
+        competitionResults: this.getCompetitionResults(competitionId),
+        assignedNewcomerWcaIds: this.getAssignedNewcomerWcaIds(wcif),
+      }))
+    );
+  }
+
+  private getAssignedNewcomerWcaIds(wcif: WCIF): Observable<WcaApiLoadOutcome<string[]>> {
+    const startDate = (wcif.schedule as {startDate?: unknown})?.startDate;
+    if (typeof startDate !== 'string') {
+      return of({data: [], outcome: 'error'});
+    }
+
+    const competitionYear = startDate.slice(0, 4);
+    const candidates = wcif.persons
+      .filter(person =>
+        person.wcaId?.startsWith(competitionYear)
+        && person.registration?.eventIds.includes('333')
+      )
+      .map(person => person.wcaId!);
+    if (!candidates.length) {
+      return of({data: [], outcome: 'ok'});
+    }
+
+    return forkJoin(candidates.map(wcaId => this.callWcaApi(
+      () => this.wcaResultsClient.getPersonCompetitions(wcaId),
+      `competitions for ${wcaId}`,
+      [] as PersonCompetition[]
+    ))).pipe(
+      map(outcomes => ({
+        data: candidates.filter((wcaId, index) =>
+          outcomes[index].outcome === 'ok'
+          && outcomes[index].data.length > 0
+          && outcomes[index].data.every(competition => competition.id === wcif.id)
+        ),
+        outcome: outcomes.every(outcome => outcome.outcome === 'ok') ? 'ok' as const : 'error' as const,
+      }))
+    );
   }
 
   getLivePodiums(competitionId: string): Observable<WcaApiLoadOutcome<LiveRound[]>> {
     return this.callWcaApi(
-      () => livePodiums({client, path: {competitionId}}),
+      () => this.wcaResultsClient.getLivePodiums(competitionId),
       `live/podiums for ${competitionId}`,
       []
     );
@@ -145,7 +213,7 @@ export class ApiService {
 
   getCompetitionPodiums(competitionId: string): Observable<WcaApiLoadOutcome<WcaApiResult[]>> {
     return this.callWcaApi(
-      () => competitionPodiums({client, path: {competitionId}}),
+      () => this.wcaResultsClient.getCompetitionPodiums(competitionId),
       `podiums for ${competitionId}`,
       []
     );
@@ -153,7 +221,7 @@ export class ApiService {
 
   getCompetitionResults(competitionId: string): Observable<WcaApiLoadOutcome<WcaApiResult[]>> {
     return this.callWcaApi(
-      () => resultsByCompetition({client, path: {competitionId}}),
+      () => this.wcaResultsClient.getCompetitionResults(competitionId),
       `results for ${competitionId}`,
       []
     );

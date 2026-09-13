@@ -5,7 +5,7 @@ import {of} from 'rxjs';
 import {AppComponent, parseUrlParams, tabNameToIndex, tabIndexToName} from './app.component';
 import {PrintService} from '../common/print';
 import {WCIF, Competition} from '../common/types';
-import {EventWithPodium, filterPodiumResults, PodiumResult} from '../common/podium-data';
+import {EventWithPodium} from '../common/podium-data';
 import {
   buildCompetitionCertificateData,
   CompetitionApiSources,
@@ -14,7 +14,6 @@ import type {Result as WcaApiResult} from '../wca-api/openapiClient';
 import {Result} from '@wca/helpers/lib/models/result';
 import {Event} from '@wca/helpers/lib/models/event';
 import {Person} from '@wca/helpers';
-import {podiumByRanking} from '../common/podium';
 
 // Mock pdfMake global
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -48,7 +47,7 @@ function makeEventWithPodium(id: string, rounds: ReturnType<typeof makeRound>[])
   };
 }
 
-function makeWcif(events: EventWithPodium[] = [], persons: Person[] = []): WCIF {
+function makeWcif(events: Event[] = [], persons: Person[] = []): WCIF {
   return {
     id: 'Test2024',
     name: 'Test Competition 2024',
@@ -71,13 +70,14 @@ function makeApiSources(wcif: WCIF, competitionResults: WcaApiResult[] = []): Co
     livePodiums: okApiData([]),
     publishedPodiums: okApiData([]),
     competitionResults: okApiData(competitionResults),
+    assignedNewcomerWcaIds: okApiData([]),
   };
 }
 
 function setCertificateData(component: AppComponent, wcif: WCIF, countries = '') {
   component.certificateData = buildCompetitionCertificateData(makeApiSources(wcif), countries);
   component.wcif = component.certificateData.wcif;
-  component.events = component.certificateData.wcif.events;
+  component.events = component.certificateData.events;
 }
 
 describe('AppComponent', () => {
@@ -171,284 +171,38 @@ describe('AppComponent', () => {
     });
   });
 
-  describe('podiumByRanking', () => {
-    it('should return top 3 results in reverse order (3rd, 2nd, 1st)', () => {
-      const results = [
-        makeResult(1, 800, 900),
-        makeResult(2, 900, 1000),
-        makeResult(3, 1000, 1100)
-      ];
+  it('should apply an auto-loaded country filter before calculating newcomer podiums', () => {
+    const wcif = makeWcif([
+      makeEvent('333', [makeRound([
+        makeResult(1, 700, 800, 1),
+        makeResult(2, 800, 900, 2),
+      ])]),
+    ], [
+      makePerson('US Newcomer', 1, 'US'),
+      makePerson('Irish Newcomer', 2, 'IE'),
+    ]);
+    wcif.extensions = [{
+      id: 'io.github.speedcubing_ireland.podiumTemplate',
+      specUrl: 'test',
+      data: {
+        templateVersion: 2,
+        podiumCertificateJson: '[]',
+        podiumCertificateStyleJson: '{}',
+        pageOrientation: 'landscape',
+        backgroundForPreviewOnly: true,
+        countries: 'IE',
+        xOffset: 0,
+        yOffset: 0,
+      },
+    }];
 
-      const podium = podiumByRanking(results);
+    component['processCompetitionSources'](makeApiSources(wcif));
 
-      expect(podium.length).toBe(3);
-      expect(podium[0].ranking).toBe(3);
-      expect(podium[1].ranking).toBe(2);
-      expect(podium[2].ranking).toBe(1);
-    });
-
-    it('should include tied results beyond 3rd place', () => {
-      const results = [
-        makeResult(1, 800),
-        makeResult(2, 900),
-        makeResult(3, 1000),
-        makeResult(3, 1000), // Tied for 3rd
-      ];
-
-      const podium = podiumByRanking(results);
-
-      expect(podium.length).toBe(4);
-    });
-
-    it('should include multiple ties for 3rd place', () => {
-      const results = [
-        makeResult(1, 800),
-        makeResult(2, 900),
-        makeResult(3, 1000),
-        makeResult(3, 1000),
-        makeResult(3, 1000), // Three-way tie for 3rd
-      ];
-
-      const podium = podiumByRanking(results);
-
-      expect(podium.length).toBe(5);
-    });
-
-    it('should not include beyond tied results', () => {
-      const results = [
-        makeResult(1, 800),
-        makeResult(2, 900),
-        makeResult(3, 1000),
-        makeResult(3, 1000),
-        makeResult(5, 1200), // Not tied with 3rd
-      ];
-
-      const podium = podiumByRanking(results);
-
-      expect(podium.length).toBe(4);
-    });
-
-    it('should handle fewer than 3 results without expanding ties', () => {
-      const results = [
-        makeResult(1, 800),
-        makeResult(2, 900)
-      ];
-
-      const podium = podiumByRanking(results);
-
-      expect(podium.length).toBe(2);
-    });
-
-    it('should handle single result', () => {
-      const results = [makeResult(1, 800)];
-      const podium = podiumByRanking(results);
-      expect(podium.length).toBe(1);
-    });
-
-    it('should handle empty results', () => {
-      const podium = podiumByRanking([]);
-      expect(podium.length).toBe(0);
-    });
-
-    it('should sort results by ranking before slicing', () => {
-      // Pass results in wrong order to test sorting
-      const results = [
-        makeResult(3, 1000),
-        makeResult(1, 800),
-        makeResult(2, 900)
-      ];
-
-      const podium = podiumByRanking(results);
-
-      expect(podium.length).toBe(3);
-      // Reversed: 3rd, 2nd, 1st
-      expect(podium[0].ranking).toBe(3);
-      expect(podium[1].ranking).toBe(2);
-      expect(podium[2].ranking).toBe(1);
-    });
-
-    it('should handle tie for 1st place', () => {
-      const results = [
-        makeResult(1, 800),
-        makeResult(1, 800),
-        makeResult(3, 1000)
-      ];
-
-      const podium = podiumByRanking(results);
-
-      expect(podium.length).toBe(3);
-    });
-  });
-
-  describe('filterPodiumResults', () => {
-    function toPodiumResult(ranking: number, best: number, countryIso2 = 'IE'): PodiumResult {
-      return {ranking, best, average: 0, personId: 1, attempts: [], countryIso2};
-    }
-
-    it('should remove results with best of -1 (DNF)', () => {
-      const filtered = filterPodiumResults([
-        toPodiumResult(1, 800),
-        toPodiumResult(2, -1),
-        toPodiumResult(3, 1000),
-      ], '');
-
-      expect(filtered.length).toBe(2);
-      expect(filtered[0].best).toBe(800);
-      expect(filtered[1].best).toBe(1000);
-    });
-
-    it('should remove results with best of 0', () => {
-      const filtered = filterPodiumResults([
-        toPodiumResult(1, 800),
-        toPodiumResult(2, 0),
-      ], '');
-
-      expect(filtered.length).toBe(1);
-    });
-
-    it('should keep all results when none are DNF', () => {
-      const filtered = filterPodiumResults([
-        toPodiumResult(1, 800),
-        toPodiumResult(2, 900),
-      ], '');
-
-      expect(filtered.length).toBe(2);
-    });
-
-    it('should return empty array when all are DNF', () => {
-      const filtered = filterPodiumResults([
-        toPodiumResult(1, -1),
-        toPodiumResult(2, -1),
-      ], '');
-
-      expect(filtered.length).toBe(0);
-    });
-
-    it('should return all results when no country filter is set', () => {
-      mockPrintService.countries = '';
-      const filtered = filterPodiumResults([
-        toPodiumResult(1, 800, 'IE'),
-        toPodiumResult(2, 900, 'GB'),
-      ], '');
-
-      expect(filtered.length).toBe(2);
-    });
-
-    it('should filter by single country', () => {
-      const filtered = filterPodiumResults([
-        toPodiumResult(1, 800, 'IE'),
-        toPodiumResult(2, 900, 'GB'),
-      ], 'IE');
-
-      expect(filtered.length).toBe(1);
-      expect(filtered[0].countryIso2).toBe('IE');
-    });
-
-    it('should filter by multiple countries separated by semicolon', () => {
-      const filtered = filterPodiumResults([
-        toPodiumResult(1, 800, 'IE'),
-        toPodiumResult(2, 900, 'GB'),
-        toPodiumResult(3, 1000, 'US'),
-      ], 'IE;GB');
-
-      expect(filtered.length).toBe(2);
-    });
-  });
-
-  describe('podium ranking metadata', () => {
-    it('should assign sequential rankings', () => {
-      const podium = podiumByRanking([
-        makeResult(1, 800),
-        makeResult(2, 900),
-        makeResult(3, 1000)
-      ]);
-
-      expect(podium[0]['rankingAfterFiltering']).toBe(3);
-      expect(podium[1]['rankingAfterFiltering']).toBe(2);
-      expect(podium[2]['rankingAfterFiltering']).toBe(1);
-    });
-
-    it('should handle tied rankings', () => {
-      const podium = podiumByRanking([
-        makeResult(1, 800),
-        makeResult(1, 800),
-        makeResult(3, 1000)
-      ]);
-
-      expect(podium[0]['rankingAfterFiltering']).toBe(3);
-      expect(podium[1]['rankingAfterFiltering']).toBe(1);
-      expect(podium[2]['rankingAfterFiltering']).toBe(1);
-    });
-  });
-
-  describe('getWarningIfAny', () => {
-    function setupEventWithPodium(eventId: string, results: Result[]) {
-      const event = makeEventWithPodium(eventId, [makeRound([])]);
-      event.hasPodiumResults = results.some(result => result.best > 0);
-      event.podiumFormat = 'a';
-      event.podiumSourceResults = results.map(result => ({
-        ...result,
-        countryIso2: 'IE',
-      }));
-      setCertificateData(component, makeWcif([event], []), mockPrintService.countries ?? '');
-      component['recomputeWarnings']();
-    }
-
-    it('should return "Not available yet" when no results', () => {
-      setupEventWithPodium('333', []);
-      expect(component.getWarningIfAny('333')).toBe('Not available yet');
-    });
-
-    it('should return empty string for exactly 3 podium places', () => {
-      setupEventWithPodium('333', [
-        makeResult(1, 800),
-        makeResult(2, 900),
-        makeResult(3, 1000)
-      ]);
-      expect(component.getWarningIfAny('333')).toBe('');
-    });
-
-    it('should warn about only 1 person on podium', () => {
-      setupEventWithPodium('333', [makeResult(1, 800)]);
-      expect(component.getWarningIfAny('333')).toBe('Only 1 person on the podium!');
-    });
-
-    it('should warn about only 2 persons on podium', () => {
-      setupEventWithPodium('333', [
-        makeResult(1, 800),
-        makeResult(2, 900)
-      ]);
-      expect(component.getWarningIfAny('333')).toBe('Only 2 persons on the podium!');
-    });
-
-    it('should warn about more than 3 persons when ties exist', () => {
-      setupEventWithPodium('333', [
-        makeResult(1, 800),
-        makeResult(2, 900),
-        makeResult(3, 1000),
-        makeResult(3, 1000) // Tie
-      ]);
-      expect(component.getWarningIfAny('333')).toBe('More than 3 persons on the podium!');
-    });
-
-    it('should filter out DNF results before counting podium', () => {
-      setupEventWithPodium('333', [
-        makeResult(1, 800),
-        makeResult(2, 900),
-        makeResult(3, -1) // DNF
-      ]);
-      expect(component.getWarningIfAny('333')).toBe('Only 2 persons on the podium!');
-    });
-
-    it('should expose precomputed warnings without mutating events', () => {
-      setupEventWithPodium('333', [
-        makeResult(1, 800),
-        makeResult(2, 900),
-        makeResult(3, 1000)
-      ]);
-      expect(component.getWarningIfAny('333')).toBe('');
-      expect(component.eventWarnings['333']).toBe('');
-    });
+    const newcomerState = component.certificateData?.unofficialPodiums[
+      component.unofficialCertificateRows[0].id
+    ];
+    expect(mockPrintService.countries).toBe('IE');
+    expect(newcomerState?.podium.map(result => result.personId)).toEqual([2]);
   });
 
   describe('categorizeCompetitions', () => {
