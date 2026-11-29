@@ -12,7 +12,7 @@ describe('Template Extension - Auto-load', () => {
   });
 
   it('should auto-load template when competition with saved template is opened', () => {
-    cy.intercept('GET', '**/api/v0/competitions/*/wcif/', {
+    cy.intercept('GET', '**/api/v0/competitions/*/wcif/version/2', {
       fixture: 'wcif-with-template.json'
     }).as('getWcif');
 
@@ -32,7 +32,7 @@ describe('Template Extension - Auto-load', () => {
   });
 
   it('should keep default template when competition has no saved template', () => {
-    cy.intercept('GET', '**/api/v0/competitions/*/wcif/', {
+    cy.intercept('GET', '**/api/v0/competitions/*/wcif/version/2', {
       fixture: 'wcif.json'
     }).as('getWcif');
 
@@ -69,7 +69,7 @@ describe('Template Extension - Migration for old templates', () => {
       delete oldWcif.extensions[0].data.templateVersion;
       oldWcif.extensions[0].data.podiumCertificateJson = '["old format"]';
 
-      cy.intercept('GET', '**/api/v0/competitions/*/wcif/', oldWcif).as('getWcif');
+      cy.intercept('GET', '**/api/v0/competitions/*/wcif/version/2', oldWcif).as('getWcif');
 
       cy.visit('/');
       cy.wait(['@getIrishCompetitions', '@getUKCompetitions']);
@@ -95,7 +95,7 @@ describe('Template Extension - Load from Server', () => {
       fixture: 'competitions-gb.json'
     }).as('getUKCompetitions');
 
-    cy.intercept('GET', '**/api/v0/competitions/*/wcif/', {
+    cy.intercept('GET', '**/api/v0/competitions/*/wcif/version/2', {
       fixture: 'wcif.json'
     }).as('getWcif');
 
@@ -112,7 +112,7 @@ describe('Template Extension - Load from Server', () => {
 
   it('should be disabled while loading', () => {
     // Delay the response so we can check the disabled state
-    cy.intercept('GET', '**/api/v0/competitions/*/wcif/', {
+    cy.intercept('GET', '**/api/v0/competitions/*/wcif/version/2', {
       fixture: 'wcif-with-template.json',
       delay: 500
     }).as('getWcifRefresh');
@@ -125,7 +125,7 @@ describe('Template Extension - Load from Server', () => {
 
   it('should fetch WCIF and apply template when clicked', () => {
     // Now intercept with template for the load fetch
-    cy.intercept('GET', '**/api/v0/competitions/*/wcif/', {
+    cy.intercept('GET', '**/api/v0/competitions/*/wcif/version/2', {
       fixture: 'wcif-with-template.json'
     }).as('getWcifRefresh');
 
@@ -151,7 +151,7 @@ describe('Template Extension - Save', () => {
       fixture: 'competitions-gb.json'
     }).as('getUKCompetitions');
 
-    cy.intercept('GET', '**/api/v0/competitions/*/wcif/', {
+    cy.intercept('GET', '**/api/v0/competitions/*/wcif/version/2', {
       fixture: 'wcif.json'
     }).as('getWcif');
   });

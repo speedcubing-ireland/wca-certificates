@@ -67,7 +67,7 @@ function okApiData<T>(data: T) {
 function makeApiSources(wcif: WCIF, competitionResults: WcaApiResult[] = []): CompetitionApiSources {
   return {
     wcif,
-    livePodiums: okApiData([]),
+    liveRounds: okApiData([]),
     publishedPodiums: okApiData([]),
     competitionResults: okApiData(competitionResults),
     assignedNewcomerWcaIds: okApiData([]),

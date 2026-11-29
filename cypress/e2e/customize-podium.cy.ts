@@ -11,7 +11,7 @@ describe('Customize Podium Tab', () => {
       fixture: 'competitions-gb.json'
     }).as('getUKCompetitions');
 
-    cy.intercept('GET', '**/api/v0/competitions/*/wcif/', {
+    cy.intercept('GET', '**/api/v0/competitions/*/wcif/version/2', {
       fixture: 'wcif.json'
     }).as('getWcif');
 

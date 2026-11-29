@@ -163,6 +163,7 @@ If the WCA OAuth app only has the production GitHub Pages URL registered, the po
 ## Data Sources
 
 - **Competition list:** [speedcubing-ireland/wca-analysis](https://github.com/speedcubing-ireland/wca-analysis)
-- **WCIF:** `GET /api/v0/competitions/{id}/wcif/` (event list, persons, templates)
-- **Podium results:** submitted `GET /api/v0/competitions/{id}/results` data first, then submitted `GET /api/v0/competitions/{id}/podiums`, with integrated live results and WCIF as fallbacks
-- **Newcomer certificates:** submitted first-round 3x3x3 results first, with WCIF fallback (including both halves of a Dual Round); assigned same-year WCA IDs are verified using `GET /api/v0/persons/{id}/competitions`
+- **WCIF:** `GET /api/v0/competitions/{id}/wcif/version/2` (event list, persons, templates; v2 exposes Dual Rounds via `linkedRounds`)
+- **Results sources**, in priority order: integrated live results (`GET /api/v1/competitions/{id}/live/rounds/{roundId}`), submitted `GET /api/v0/competitions/{id}/results`, the submitted `GET /api/v0/competitions/{id}/podiums` summary (podiums only), then the WCIF. Both halves of a Dual Round are ranked together.
+- **Podium results:** each event's final round (or final Dual Round)
+- **Newcomer certificates:** the first 3x3x3 round (or first Dual Round); assigned same-year WCA IDs are verified using `GET /api/v0/persons/{id}/competitions`

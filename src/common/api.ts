@@ -14,14 +14,14 @@ import {
 import {configureWcaClient, client, getWcaAuthHeaders} from './wca-client';
 import {
   competitionPodiums,
-  livePodiums,
+  liveRoundResults,
   personCompetitions,
   resultsByCompetition,
   type LiveRound,
   type PersonCompetition,
   type Result as WcaApiResult,
 } from '../wca-api/openapiClient';
-import type {CompetitionApiSources} from './competition-certificate-data';
+import {getCertificateRoundIds, type CompetitionApiSources} from './competition-certificate-data';
 
 interface WcaClientResponse<T> {
   data?: T;
@@ -30,7 +30,7 @@ interface WcaClientResponse<T> {
 }
 
 export interface WcaResultsClient {
-  getLivePodiums(competitionId: string): Promise<WcaClientResponse<LiveRound[]>>;
+  getLiveRound(competitionId: string, roundId: string): Promise<WcaClientResponse<LiveRound>>;
   getCompetitionPodiums(competitionId: string): Promise<WcaClientResponse<WcaApiResult[]>>;
   getCompetitionResults(competitionId: string): Promise<WcaClientResponse<WcaApiResult[]>>;
   getPersonCompetitions(wcaId: string): Promise<WcaClientResponse<PersonCompetition[]>>;
@@ -39,7 +39,7 @@ export interface WcaResultsClient {
 export const WCA_RESULTS_CLIENT = new InjectionToken<WcaResultsClient>('WCA_RESULTS_CLIENT', {
   providedIn: 'root',
   factory: () => ({
-    getLivePodiums: competitionId => livePodiums({client, path: {competitionId}}),
+    getLiveRound: (competitionId, roundId) => liveRoundResults({client, path: {competitionId, roundId}}),
     getCompetitionPodiums: competitionId => competitionPodiums({client, path: {competitionId}}),
     getCompetitionResults: competitionId => resultsByCompetition({client, path: {competitionId}}),
     getPersonCompetitions: wcaId => personCompetitions({client, path: {wcaId}}),
@@ -152,8 +152,9 @@ export class ApiService {
     if (!token) {
       return throwError(() => new Error('Not authenticated'));
     }
+    // WCIF v2 is needed for `linkedRounds`, the only reliable way to identify Dual Rounds.
     return this.httpClient.get<WCIF>(
-      `${environment.wcaUrl}/api/v0/competitions/${competitionId}/wcif/`,
+      `${environment.wcaUrl}/api/v0/competitions/${competitionId}/wcif/version/2`,
       {headers: getWcaAuthHeaders(token)}
     );
   }
@@ -162,7 +163,7 @@ export class ApiService {
     return this.getWcif(competitionId).pipe(
       switchMap(wcif => forkJoin({
         wcif: of(wcif),
-        livePodiums: this.getLivePodiums(competitionId),
+        liveRounds: this.getLiveRounds(competitionId, getCertificateRoundIds(wcif)),
         publishedPodiums: this.getCompetitionPodiums(competitionId),
         competitionResults: this.getCompetitionResults(competitionId),
         assignedNewcomerWcaIds: this.getAssignedNewcomerWcaIds(wcif),
@@ -203,11 +204,21 @@ export class ApiService {
     );
   }
 
-  getLivePodiums(competitionId: string): Observable<WcaApiLoadOutcome<LiveRound[]>> {
-    return this.callWcaApi(
-      () => this.wcaResultsClient.getLivePodiums(competitionId),
-      `live/podiums for ${competitionId}`,
-      []
+  /** Integrated live results; competitions that didn't use them return rounds without results. */
+  getLiveRounds(competitionId: string, roundIds: string[]): Observable<WcaApiLoadOutcome<LiveRound[]>> {
+    if (!roundIds.length) {
+      return of({data: [], outcome: 'ok'});
+    }
+
+    return forkJoin(roundIds.map(roundId => this.callWcaApi(
+      () => this.wcaResultsClient.getLiveRound(competitionId, roundId),
+      `live results for ${competitionId} ${roundId}`,
+      null as LiveRound | null
+    ))).pipe(
+      map(outcomes => ({
+        data: outcomes.flatMap(outcome => outcome.data ? [outcome.data] : []),
+        outcome: outcomes.some(outcome => outcome.outcome === 'error') ? 'error' as const : 'ok' as const,
+      }))
     );
   }
 

@@ -1,6 +1,7 @@
 import {Person} from '@wca/helpers';
 import {WCIF} from './types';
-import type {Result as WcaApiResult} from '../wca-api/openapiClient';
+import type {LiveRound, Result as WcaApiResult} from '../wca-api/openapiClient';
+import type {CompetitionResults} from './podium-data';
 import {
   UNOFFICIAL_CERTIFICATE_DEFINITIONS,
   buildUnofficialPodiumStates,
@@ -42,6 +43,44 @@ function makeApiResult(overrides: Partial<WcaApiResult>): WcaApiResult {
   };
 }
 
+function makeResults(overrides: Partial<CompetitionResults> = {}): CompetitionResults {
+  return {liveRounds: [], officialResults: [], publishedPodiums: [], ...overrides};
+}
+
+/** A live round where each competitor's registration id equals their registrant id. */
+function makeLiveRound(id: string, results: {personId: number; best: number; average: number}[]): LiveRound {
+  return {
+    id,
+    format: 'a',
+    scrambleSetCount: 5,
+    scrambleSets: [],
+    extensions: [],
+    round_id: 1,
+    state_hash: '',
+    competitors: results.map(result => ({
+      id: result.personId,
+      registrant_id: result.personId,
+      user_id: result.personId,
+      name: `Person ${result.personId}`,
+      country_iso2: 'IE',
+    })),
+    results: results.map(result => ({
+      registration_id: result.personId,
+      best: result.best,
+      average: result.average,
+      global_pos: null,
+      local_pos: null,
+      round_wcif_id: id,
+      single_record_tag: '',
+      average_record_tag: '',
+      advancing: false,
+      advancing_questionable: false,
+      attempts: [],
+      last_attempt_entered_at: '',
+    })),
+  };
+}
+
 function makePerson(
   name: string,
   registrantId: number,
@@ -66,6 +105,42 @@ function makeWcif(events: Event[], persons: Person[]): WCIF {
 
 describe('unofficial-certificates', () => {
   describe('buildUnofficialPodiumStates', () => {
+    it('should prefer live results across both halves of a Dual Round final', () => {
+      const linkedRounds = ['333-r1', '333-r2'];
+      const wcif = makeWcif([{
+        id: '333',
+        rounds: [
+          {id: '333-r1', format: 'a', linkedRounds, results: []},
+          {id: '333-r2', format: 'a', linkedRounds, results: []},
+        ]
+      } as unknown as Event], [
+        makePerson('Experienced', 1, '2010OLD01'),
+        makePerson('Newcomer A', 2, null),
+        makePerson('Newcomer B', 3, null),
+      ]);
+      const liveRounds = [
+        makeLiveRound('333-r1', [
+          {personId: 1, best: 700, average: 800},
+          {personId: 2, best: 1500, average: 1600},
+          {personId: 3, best: 1400, average: 1500},
+        ]),
+        // Second half still in progress: Newcomer A improved, Newcomer B yet to compete
+        makeLiveRound('333-r2', [
+          {personId: 2, best: 1200, average: 1300},
+          {personId: 3, best: 0, average: 0},
+        ]),
+      ];
+      const staleOfficialResults = [makeApiResult({name: 'Newcomer B', average: 900, round_type_id: '1'})];
+
+      const state = buildUnofficialPodiumStates(
+        wcif,
+        makeResults({liveRounds, officialResults: staleOfficialResults}),
+        ''
+      )[UNOFFICIAL_CERTIFICATE_DEFINITIONS[0].id];
+
+      expect(state.podium.map(result => [result.personId, result.average])).toEqual([[3, 1500], [2, 1300]]);
+    });
+
     it('should use live WCIF results for both halves of a Dual Round', () => {
       const persons = [
         makePerson('First', 1, null),
@@ -78,7 +153,7 @@ describe('unofficial-certificates', () => {
           {
             id: '333-r1',
             format: 'a',
-            advancementCondition: {type: 'percent', level: 100},
+            linkedRounds: ['333-r1', '333-r2'],
             results: [
               makeResult({personId: 1, best: 1800, average: 2000}),
               makeResult({personId: 2, best: 2800, average: 3000}),
@@ -87,7 +162,7 @@ describe('unofficial-certificates', () => {
           {
             id: '333-r2',
             format: 'a',
-            advancementCondition: {type: 'ranking', level: 20},
+            linkedRounds: ['333-r1', '333-r2'],
             results: [
               makeResult({personId: 1, best: 1400, average: 1500}),
               makeResult({personId: 3, best: 3800, average: 4000}),
@@ -97,7 +172,7 @@ describe('unofficial-certificates', () => {
         ]
       } as unknown as Event], persons);
 
-      const state = buildUnofficialPodiumStates(wcif, [], '')[
+      const state = buildUnofficialPodiumStates(wcif, makeResults(), '')[
         UNOFFICIAL_CERTIFICATE_DEFINITIONS[0].id
       ];
 
@@ -114,7 +189,6 @@ describe('unofficial-certificates', () => {
           {
             id: '333-r1',
             format: 'a',
-            advancementCondition: {type: 'ranking', level: 20},
             results: [makeResult({personId: 1, best: 1800, average: 2000})],
           },
           {
@@ -125,7 +199,7 @@ describe('unofficial-certificates', () => {
         ]
       } as unknown as Event], [makePerson('New', 1, null)]);
 
-      const state = buildUnofficialPodiumStates(wcif, [], '')[
+      const state = buildUnofficialPodiumStates(wcif, makeResults(), '')[
         UNOFFICIAL_CERTIFICATE_DEFINITIONS[0].id
       ];
 
@@ -145,7 +219,7 @@ describe('unofficial-certificates', () => {
         makeApiResult({name: 'New', best: 800, average: 1000, wca_id: '', round_type_id: 'f'})
       ];
 
-      const state = buildUnofficialPodiumStates(wcif, apiResults, '')[
+      const state = buildUnofficialPodiumStates(wcif, makeResults({officialResults: apiResults}), '')[
         UNOFFICIAL_CERTIFICATE_DEFINITIONS[0].id
       ];
 
@@ -166,7 +240,7 @@ describe('unofficial-certificates', () => {
         makeApiResult({name: 'New', wca_id: '', best: 600, average: 700, pos: 2, round_type_id: 'f'})
       ];
 
-      const states = buildUnofficialPodiumStates(wcif, apiResults, '');
+      const states = buildUnofficialPodiumStates(wcif, makeResults({officialResults: apiResults}), '');
       const state = states[UNOFFICIAL_CERTIFICATE_DEFINITIONS[0].id];
       expect(state.podium.length).toBe(1);
       expect(state.podium[0].best).toBe(600);
@@ -187,7 +261,7 @@ describe('unofficial-certificates', () => {
         makeApiResult({name: 'US', country_iso2: 'US', best: 900, average: 1000, pos: 2, round_type_id: 'f'})
       ];
 
-      const states = buildUnofficialPodiumStates(wcif, apiResults, 'IE');
+      const states = buildUnofficialPodiumStates(wcif, makeResults({officialResults: apiResults}), 'IE');
       const state = states[UNOFFICIAL_CERTIFICATE_DEFINITIONS[0].id];
       expect(state.podium.length).toBe(1);
       expect((state.podium[0] as {countryIso2?: string}).countryIso2).toBe('IE');
@@ -200,10 +274,10 @@ describe('unofficial-certificates', () => {
           {
             id: '333-r1',
             format: 'a',
-            advancementCondition: {type: 'percent', level: 100},
+            linkedRounds: ['333-r1', '333-r2'],
             results: [],
           },
-          {id: '333-r2', format: 'a', results: []},
+          {id: '333-r2', format: 'a', linkedRounds: ['333-r1', '333-r2'], results: []},
           {id: '333-r3', format: 'a', results: []},
         ]
       } as unknown as Event], [
@@ -217,7 +291,7 @@ describe('unofficial-certificates', () => {
         makeApiResult({name: 'New', wca_id: '', best: 850, average: 950, pos: 1, round_type_id: '2'})
       ];
 
-      const states = buildUnofficialPodiumStates(wcif, apiResults, '');
+      const states = buildUnofficialPodiumStates(wcif, makeResults({officialResults: apiResults}), '');
       expect(states[UNOFFICIAL_CERTIFICATE_DEFINITIONS[0].id].podium[0].average).toBe(950);
     });
 
@@ -228,10 +302,10 @@ describe('unofficial-certificates', () => {
           {
             id: '333-r1',
             format: 'a',
-            advancementCondition: {type: 'percent', level: 100},
+            linkedRounds: ['333-r1', '333-r2'],
             results: [],
           },
-          {id: '333-r2', format: 'a', results: []},
+          {id: '333-r2', format: 'a', linkedRounds: ['333-r1', '333-r2'], results: []},
         ]
       } as unknown as Event], [makePerson('New', 1, null)]);
       const apiResults = [
@@ -239,7 +313,7 @@ describe('unofficial-certificates', () => {
         makeApiResult({name: 'New', average: 1500, round_type_id: 'f'}),
       ];
 
-      const state = buildUnofficialPodiumStates(wcif, apiResults, '')[
+      const state = buildUnofficialPodiumStates(wcif, makeResults({officialResults: apiResults}), '')[
         UNOFFICIAL_CERTIFICATE_DEFINITIONS[0].id
       ];
 
@@ -256,7 +330,7 @@ describe('unofficial-certificates', () => {
         }],
       } as unknown as Event], [makePerson('New', 1, '2024NEW01')]);
 
-      const state = buildUnofficialPodiumStates(wcif, [], '', ['2024NEW01'])[
+      const state = buildUnofficialPodiumStates(wcif, makeResults(), '', ['2024NEW01'])[
         UNOFFICIAL_CERTIFICATE_DEFINITIONS[0].id
       ];
 
@@ -273,7 +347,7 @@ describe('unofficial-certificates', () => {
         }],
       } as unknown as Event], [makePerson('Possibly New', 1, '2024NEW01')]);
 
-      const state = buildUnofficialPodiumStates(wcif, [], '', null)[
+      const state = buildUnofficialPodiumStates(wcif, makeResults(), '', null)[
         UNOFFICIAL_CERTIFICATE_DEFINITIONS[0].id
       ];
 

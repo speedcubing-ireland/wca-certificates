@@ -85,8 +85,14 @@ export type BaseLiveResult = {
 
 export type RoundLiveResult = BaseLiveResult & {
     round_wcif_id: string;
-    global_pos: number;
-    local_pos: number;
+    /**
+     * Rank across all linked rounds of a Dual Round; null until the competitor has a result
+     */
+    global_pos: number | null;
+    /**
+     * Rank within this round; null until the competitor has a result
+     */
+    local_pos: number | null;
 };
 
 export type LiveCompetitor = {
@@ -141,23 +147,27 @@ export type Competition404 = General404 & {
     };
 };
 
-export type LivePodiumsData = {
+export type LiveRoundResultsData = {
     body?: never;
     path: {
         competitionId: string;
+        /**
+         * WCIF round id, e.g. 333-r1
+         */
+        roundId: string;
     };
     query?: never;
-    url: '/v1/competitions/{competitionId}/live/podiums';
+    url: '/v1/competitions/{competitionId}/live/rounds/{roundId}';
 };
 
-export type LivePodiumsResponses = {
+export type LiveRoundResultsResponses = {
     /**
-     * Returns podiums with round information
+     * Returns the round with its competitors and results
      */
-    200: Array<LiveRound>;
+    200: LiveRound;
 };
 
-export type LivePodiumsResponse = LivePodiumsResponses[keyof LivePodiumsResponses];
+export type LiveRoundResultsResponse = LiveRoundResultsResponses[keyof LiveRoundResultsResponses];
 
 export type CompetitionPodiumsData = {
     body?: never;

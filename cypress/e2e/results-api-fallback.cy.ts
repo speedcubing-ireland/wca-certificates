@@ -3,8 +3,8 @@
 /**
  * Tests for WCA API integration when WCIF has no embedded results.
  *
- * Podium and newcomer data prefer submitted v0/results, with the published
- * podium summary and integrated live results available as fallbacks.
+ * Podium and newcomer data prefer integrated live results, falling back to
+ * submitted v0/results and then the published podium summary.
  */
 describe('WCA API integration', () => {
   beforeEach(() => {
@@ -21,13 +21,13 @@ describe('WCA API integration', () => {
 
   describe('when WCIF has no results but WCA APIs have data', () => {
     beforeEach(() => {
-      cy.intercept('GET', '**/api/v0/competitions/*/wcif/', {
+      cy.intercept('GET', '**/api/v0/competitions/*/wcif/version/2', {
         fixture: 'wcif-no-results.json'
       }).as('getWcif');
 
-      cy.intercept('GET', '**/api/v1/competitions/*/live/podiums', {
-        body: []
-      }).as('getLivePodiums');
+      cy.intercept('GET', '**/api/v1/competitions/*/live/rounds/*', {
+        body: {competitors: [], results: []}
+      }).as('getLiveRound');
 
       cy.intercept('GET', '**/api/v0/competitions/*/podiums', {
         fixture: 'api-results.json'
@@ -45,7 +45,7 @@ describe('WCA API integration', () => {
     });
 
     it('should fetch podium and results APIs after loading WCIF', () => {
-      cy.wait('@getLivePodiums');
+      cy.wait('@getLiveRound');
       cy.wait('@getPublishedPodiums');
       cy.wait('@getResults');
     });

@@ -6,6 +6,7 @@ import {AuthService} from './auth';
 import {signal} from '@angular/core';
 import {environment} from '../environments/environment';
 import {WCIF} from './types';
+import type {LiveRound} from '../wca-api/openapiClient';
 
 describe('ApiService', () => {
   let service: ApiService;
@@ -19,7 +20,7 @@ describe('ApiService', () => {
   beforeEach(() => {
     mockAccessToken = signal<string | null>('test-token');
     mockWcaResultsClient = jasmine.createSpyObj<WcaResultsClient>('WcaResultsClient', [
-      'getLivePodiums',
+      'getLiveRound',
       'getCompetitionPodiums',
       'getCompetitionResults',
       'getPersonCompetitions',
@@ -273,7 +274,7 @@ describe('ApiService', () => {
         done();
       });
 
-      const req = httpMock.expectOne(`${WCA_BASE}/api/v0/competitions/TestComp2024/wcif/`);
+      const req = httpMock.expectOne(`${WCA_BASE}/api/v0/competitions/TestComp2024/wcif/version/2`);
       expect(req.request.method).toBe('GET');
       expect(req.request.headers.get('Authorization')).toBe('Bearer test-token');
       expect(req.request.headers.get('Content-Type')).toBe('application/json');
@@ -293,9 +294,9 @@ describe('ApiService', () => {
   });
 
   describe('WCA OpenAPI endpoints', () => {
-    it('should map live podiums response data', (done) => {
-      mockWcaResultsClient.getLivePodiums.and.resolveTo({data: [{
-        id: '333-r1',
+    function makeLiveRound(id: string): LiveRound {
+      return {
+        id,
         format: 'a',
         scrambleSetCount: 1,
         scrambleSets: [],
@@ -304,27 +305,55 @@ describe('ApiService', () => {
         competitors: [],
         round_id: 1,
         state_hash: '',
-      }]});
+      };
+    }
 
-      service.getLivePodiums('TestComp2024').subscribe(result => {
-        expect(result.data.length).toBe(1);
-        expect(result.data[0].id).toBe('333-r1');
+    it('should load the live results of each requested round', (done) => {
+      mockWcaResultsClient.getLiveRound.and.callFake((_competitionId, roundId) =>
+        Promise.resolve({data: makeLiveRound(roundId)}));
+
+      service.getLiveRounds('TestComp2024', ['333-r1', '333-r2']).subscribe(result => {
+        expect(mockWcaResultsClient.getLiveRound).toHaveBeenCalledWith('TestComp2024', '333-r1');
+        expect(mockWcaResultsClient.getLiveRound).toHaveBeenCalledWith('TestComp2024', '333-r2');
+        expect(result.data.map(round => round.id)).toEqual(['333-r1', '333-r2']);
         expect(result.outcome).toBe('ok');
         done();
       });
     });
 
-    it('should return error outcome when live podiums request fails', (done) => {
+    it('should skip missing live rounds without failing', (done) => {
+      mockWcaResultsClient.getLiveRound.and.callFake((_competitionId, roundId) => Promise.resolve(
+        roundId === '333-r1'
+          ? {data: makeLiveRound(roundId)}
+          : {error: {message: 'Not found'}, response: new Response(null, {status: 404})}
+      ));
+
+      service.getLiveRounds('TestComp2024', ['333-r1', '222-r1']).subscribe(result => {
+        expect(result.data.map(round => round.id)).toEqual(['333-r1']);
+        expect(result.outcome).toBe('ok');
+        done();
+      });
+    });
+
+    it('should return error outcome when a live round request fails', (done) => {
       spyOn(console, 'error');
-      mockWcaResultsClient.getLivePodiums.and.resolveTo({
+      mockWcaResultsClient.getLiveRound.and.resolveTo({
         error: {message: 'Server error'},
         response: new Response(null, {status: 500}),
       });
 
-      service.getLivePodiums('TestComp2024').subscribe(result => {
+      service.getLiveRounds('TestComp2024', ['333-r1']).subscribe(result => {
         expect(result.data).toEqual([]);
         expect(result.outcome).toBe('error');
         expect(console.error).toHaveBeenCalled();
+        done();
+      });
+    });
+
+    it('should not request live results when no rounds are needed', (done) => {
+      service.getLiveRounds('TestComp2024', []).subscribe(result => {
+        expect(result).toEqual({data: [], outcome: 'ok'});
+        expect(mockWcaResultsClient.getLiveRound).not.toHaveBeenCalled();
         done();
       });
     });

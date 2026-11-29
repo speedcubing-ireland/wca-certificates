@@ -1,4 +1,5 @@
 import {Event} from '@wca/helpers/lib/models/event';
+import type {Round} from '@wca/helpers/lib/models/round';
 import {Result} from '@wca/helpers/lib/models/result';
 import {Person} from '@wca/helpers';
 import type {LiveRound, Result as WcaApiResult} from '../wca-api/openapiClient';
@@ -9,6 +10,22 @@ import {WCIF} from './types';
 export interface PodiumResult extends Result {
   countryIso2?: string;
   rankingAfterFiltering?: number;
+}
+
+/** Results loaded from the WCA API, from freshest to most final. */
+export interface CompetitionResults {
+  /** Integrated live results for the rounds certificates need. */
+  liveRounds: LiveRound[];
+  /** Submitted results (`/results`). */
+  officialResults: WcaApiResult[];
+  /** Submitted podium summary (`/podiums`). */
+  publishedPodiums: WcaApiResult[];
+}
+
+export interface RankedRoundResults {
+  format: string;
+  /** One result per person, ranked by `format`. */
+  results: PodiumResult[];
 }
 
 export interface EventPodiumFields {
@@ -25,10 +42,6 @@ export interface PersonIndex {
   resolveRegistrantId(wcaId: string, name: string): number;
   resolvePerson(registrantId: number): Person | undefined;
   isNewcomer(registrantId: number): boolean;
-}
-
-export function parseEventIdFromRoundId(roundId: string): string {
-  return roundId.replace(/-r\d+$/, '');
 }
 
 export function buildPersonIndex(
@@ -86,20 +99,17 @@ function mapLiveRoundResults(liveRound: LiveRound): PodiumResult[] {
     liveRound.competitors.map(competitor => [competitor.id, competitor])
   );
 
-  return liveRound.results
-    .filter(result => result.best > 0 && result.global_pos > 0)
-    .sort((a, b) => a.global_pos - b.global_pos)
-    .flatMap(result => {
-      const competitor = competitorsByRegistrationId.get(result.registration_id);
-      return competitor ? [toPodiumResult({
-        personId: competitor.registrant_id,
-        ranking: result.global_pos,
-        best: result.best,
-        average: result.average,
-        attempts: mapAttempts(result.attempts.map(attempt => attempt.value)),
-        countryIso2: competitor.country_iso2,
-      })] : [];
-    });
+  return liveRound.results.flatMap(result => {
+    const competitor = competitorsByRegistrationId.get(result.registration_id);
+    return competitor ? [toPodiumResult({
+      personId: competitor.registrant_id,
+      ranking: result.global_pos ?? 0,
+      best: result.best,
+      average: result.average,
+      attempts: mapAttempts(result.attempts.map(attempt => attempt.value)),
+      countryIso2: competitor.country_iso2,
+    })] : [];
+  });
 }
 
 export function mapApiResultsToPodiumResults(
@@ -129,103 +139,102 @@ export function mapWcifResultsToPodiumResults(
   }));
 }
 
-function buildPodiumData(format: string | null, results: PodiumResult[]): EventPodiumFields | null {
-  if (!format || !results.length) return null;
-  return {hasPodiumResults: true, podiumFormat: format, podiumSourceResults: results};
+/** Raw results for a group of rounds from one data source; empty when it has none yet. */
+type RoundResultsSource = (event: Event, rounds: Round[]) => PodiumResult[];
+
+function liveResultsSource(liveRounds: LiveRound[]): RoundResultsSource {
+  const liveRoundsById = new Map(liveRounds.map(liveRound => [liveRound.id, liveRound]));
+  return (_event, rounds) => rounds.flatMap(round => {
+    const liveRound = liveRoundsById.get(round.id);
+    return liveRound ? mapLiveRoundResults(liveRound) : [];
+  });
 }
 
-function buildWcifPodiumData(
-  event: Event,
-  personIndex: PersonIndex
-): EventPodiumFields | null {
-  const rounds = getFinalRoundGroup(event);
-  const format = rounds[0]?.format ?? null;
-  if (!format) return null;
+function officialResultsSource(officialResults: WcaApiResult[], personIndex: PersonIndex): RoundResultsSource {
+  return (event, rounds) => {
+    const roundTypeIds = getRoundTypeIds(event, rounds);
+    return mapApiResultsToPodiumResults(
+      officialResults.filter(result =>
+        result.event_id === event.id && roundTypeIds.includes(result.round_type_id)),
+      personIndex
+    );
+  };
+}
 
-  const results = mapWcifResultsToPodiumResults(
-    rounds.flatMap(round => round.results ?? []).filter(result => result.best > 0),
+/** Only covers the final round podium, so it can't stand in for a full round. */
+function publishedPodiumsSource(publishedPodiums: WcaApiResult[], personIndex: PersonIndex): RoundResultsSource {
+  return event => mapApiResultsToPodiumResults(
+    publishedPodiums.filter(result => result.event_id === event.id && result.pos > 0),
     personIndex
   );
-  const rankedResults = rankResultsByFormat(bestResultsPerPerson(results, format), format);
-  return buildPodiumData(format, rankedResults);
 }
 
-function buildLivePodiumData(eventId: string, liveRounds: LiveRound[]): EventPodiumFields | null {
-  const liveRound = liveRounds.find(round =>
-    parseEventIdFromRoundId(round.id) === eventId && round.results.length > 0
+function wcifResultsSource(personIndex: PersonIndex): RoundResultsSource {
+  return (_event, rounds) => mapWcifResultsToPodiumResults(
+    rounds.flatMap(round => round.results ?? []),
+    personIndex
   );
-  return liveRound
-    ? buildPodiumData(liveRound.format, mapLiveRoundResults(liveRound))
-    : null;
 }
 
-function buildPublishedPodiumData(
-  publishedPodiums: WcaApiResult[],
+/**
+ * Ranks the rounds' results (all halves of a Dual Round together) from the first source that
+ * has any, keeping each person's best result.
+ */
+function rankFromFirstAvailableSource(
   event: Event,
-  personIndex: PersonIndex
-): EventPodiumFields | null {
-  const eventResults = publishedPodiums
-    .filter(result => result.event_id === event.id && result.best > 0 && result.pos > 0);
-  const format = eventResults[0]?.format_id
-    ?? event.rounds?.[event.rounds.length - 1]?.format
-    ?? null;
+  rounds: Round[],
+  sources: RoundResultsSource[]
+): RankedRoundResults | null {
+  const format = rounds[0]?.format;
   if (!format) return null;
 
-  const results = mapApiResultsToPodiumResults(eventResults, personIndex);
-  return buildPodiumData(
-    format,
-    rankResultsByFormat(bestResultsPerPerson(results, format), format)
-  );
+  for (const source of sources) {
+    const results = source(event, rounds).filter(result => result.best > 0);
+    if (results.length) {
+      return {format, results: rankResultsByFormat(bestResultsPerPerson(results, format), format)};
+    }
+  }
+  return null;
 }
 
-function buildOfficialResultsPodiumData(
-  officialResults: WcaApiResult[],
+/** Live results first, then submitted results, then the results in the WCIF. */
+export function getRankedRoundResults(
   event: Event,
+  rounds: Round[],
+  competitionResults: CompetitionResults,
   personIndex: PersonIndex
-): EventPodiumFields | null {
-  const rounds = getFinalRoundGroup(event);
-  const roundTypeIds = getRoundTypeIds(event, rounds);
-  if (!roundTypeIds.length) return null;
-
-  const eventResults = officialResults.filter(result =>
-    result.event_id === event.id
-    && result.best > 0
-    && roundTypeIds.includes(result.round_type_id)
-  );
-  const format = eventResults[0]?.format_id ?? rounds[0]?.format ?? null;
-  if (!format) return null;
-
-  const results = mapApiResultsToPodiumResults(eventResults, personIndex);
-  return buildPodiumData(
-    format,
-    rankResultsByFormat(bestResultsPerPerson(results, format), format)
-  );
+): RankedRoundResults | null {
+  return rankFromFirstAvailableSource(event, rounds, [
+    liveResultsSource(competitionResults.liveRounds),
+    officialResultsSource(competitionResults.officialResults, personIndex),
+    wcifResultsSource(personIndex),
+  ]);
 }
 
 export function buildEventPodiumData(
   event: Event,
-  liveRounds: LiveRound[],
-  publishedPodiums: WcaApiResult[],
-  personIndex: PersonIndex,
-  officialResults: WcaApiResult[] = []
+  competitionResults: CompetitionResults,
+  personIndex: PersonIndex
 ): EventPodiumFields {
-  return buildOfficialResultsPodiumData(officialResults, event, personIndex)
-    ?? buildPublishedPodiumData(publishedPodiums, event, personIndex)
-    ?? buildLivePodiumData(event.id, liveRounds)
-    ?? buildWcifPodiumData(event, personIndex)
-    ?? {hasPodiumResults: false, podiumFormat: null, podiumSourceResults: []};
+  const ranked = rankFromFirstAvailableSource(event, getFinalRoundGroup(event), [
+    liveResultsSource(competitionResults.liveRounds),
+    officialResultsSource(competitionResults.officialResults, personIndex),
+    publishedPodiumsSource(competitionResults.publishedPodiums, personIndex),
+    wcifResultsSource(personIndex),
+  ]);
+  return ranked
+    ? {hasPodiumResults: true, podiumFormat: ranked.format, podiumSourceResults: ranked.results}
+    : {hasPodiumResults: false, podiumFormat: null, podiumSourceResults: []};
 }
 
 export function applyPodiumDataToEvents(
   wcif: WCIF,
-  liveRounds: LiveRound[],
-  publishedPodiums: WcaApiResult[],
-  officialResults: WcaApiResult[] = []
+  competitionResults: CompetitionResults
 ): EventWithPodium[] {
   const personIndex = buildPersonIndex(wcif);
   return wcif.events.map(event => ({
     ...event,
-    ...buildEventPodiumData(event, liveRounds, publishedPodiums, personIndex, officialResults),
+    ...buildEventPodiumData(event, competitionResults, personIndex),
   }));
 }
 

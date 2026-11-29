@@ -11,7 +11,7 @@ describe('Podium Certificates Tab', () => {
       fixture: 'competitions-gb.json'
     }).as('getUKCompetitions');
 
-    cy.intercept('GET', '**/api/v0/competitions/*/wcif/', {
+    cy.intercept('GET', '**/api/v0/competitions/*/wcif/version/2', {
       fixture: 'wcif.json'
     }).as('getWcif');
 
@@ -78,7 +78,7 @@ describe('Podium Certificates Tab', () => {
 
   it('should refresh data when clicking Refresh Data button', () => {
     // Add delay to see refreshing state
-    cy.intercept('GET', '**/api/v0/competitions/*/wcif/', {
+    cy.intercept('GET', '**/api/v0/competitions/*/wcif/version/2', {
       fixture: 'wcif.json',
       delay: 500
     }).as('getWcifDelayed');

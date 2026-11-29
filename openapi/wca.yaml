@@ -7,27 +7,31 @@ servers:
   - url: https://www.worldcubeassociation.org/api
     description: Production API server
 paths:
-  /v1/competitions/{competitionId}/live/podiums:
+  /v1/competitions/{competitionId}/live/rounds/{roundId}:
     get:
-      summary: Gets Information about the Podiums of the Live Results
+      summary: Gets the integrated live results of a round
       tags:
         - live
-      operationId: livePodiums
+      operationId: liveRoundResults
       parameters:
         - name: competitionId
           in: path
           required: true
           schema:
             type: string
+        - name: roundId
+          in: path
+          required: true
+          description: WCIF round id, e.g. 333-r1
+          schema:
+            type: string
       responses:
         "200":
-          description: Returns podiums with round information
+          description: Returns the round with its competitors and results
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/LiveRound"
+                $ref: "#/components/schemas/LiveRound"
   /v0/competitions/{competitionId}/podiums:
     get:
       summary: Returns the podium results
@@ -268,9 +272,15 @@ components:
             round_wcif_id:
               type: string
             global_pos:
-              type: integer
+              description: Rank across all linked rounds of a Dual Round; null until the competitor has a result
+              type:
+                - integer
+                - "null"
             local_pos:
-              type: integer
+              description: Rank within this round; null until the competitor has a result
+              type:
+                - integer
+                - "null"
     LiveCompetitor:
       type: object
       required:

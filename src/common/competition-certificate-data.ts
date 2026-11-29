@@ -2,9 +2,11 @@ import type {LiveRound, Result as WcaApiResult} from '../wca-api/openapiClient';
 import {WCIF, WcaApiLoadOutcome} from './types';
 import {
   applyPodiumDataToEvents,
+  CompetitionResults,
   EventWithPodium,
   getEventPodiumWarning,
 } from './podium-data';
+import {getFinalRoundGroup} from './rounds';
 import {
   buildUnofficialPodiumStates,
   getUnofficialWarningFromState,
@@ -16,7 +18,7 @@ import {
 export interface CompetitionCertificateData {
   wcif: WCIF;
   events: EventWithPodium[];
-  competitionResults: WcaApiResult[];
+  competitionResults: CompetitionResults;
   assignedNewcomerWcaIds: string[] | null;
   unofficialPodiums: Record<string, UnofficialPodiumState>;
   apiLoadErrors: string[];
@@ -24,16 +26,25 @@ export interface CompetitionCertificateData {
 
 export interface CompetitionApiSources {
   wcif: WCIF;
-  livePodiums: WcaApiLoadOutcome<LiveRound[]>;
+  liveRounds: WcaApiLoadOutcome<LiveRound[]>;
   publishedPodiums: WcaApiLoadOutcome<WcaApiResult[]>;
   competitionResults: WcaApiLoadOutcome<WcaApiResult[]>;
   assignedNewcomerWcaIds: WcaApiLoadOutcome<string[]>;
 }
 
+/** Rounds whose live results certificates need: every final round group plus unofficial sources. */
+export function getCertificateRoundIds(wcif: WCIF): string[] {
+  const rounds = [
+    ...wcif.events.flatMap(getFinalRoundGroup),
+    ...UNOFFICIAL_CERTIFICATE_DEFINITIONS.flatMap(definition => definition.getRounds(wcif)),
+  ];
+  return [...new Set(rounds.map(round => round.id))];
+}
+
 function collectApiLoadErrors(sources: Omit<CompetitionApiSources, 'wcif'>): string[] {
   const errors: string[] = [];
-  if (sources.livePodiums.outcome === 'error') {
-    errors.push('Failed to load live podiums');
+  if (sources.liveRounds.outcome === 'error') {
+    errors.push('Failed to load live results');
   }
   if (sources.publishedPodiums.outcome === 'error') {
     errors.push('Failed to load published podiums');
@@ -51,22 +62,18 @@ export function buildCompetitionCertificateData(
   sources: CompetitionApiSources,
   countriesFilter: string
 ): CompetitionCertificateData {
-  const livePodiums = sources.livePodiums.data;
-  const publishedPodiums = sources.publishedPodiums.data;
-  const competitionResults = sources.competitionResults.data;
+  const competitionResults: CompetitionResults = {
+    liveRounds: sources.liveRounds.data,
+    officialResults: sources.competitionResults.data,
+    publishedPodiums: sources.publishedPodiums.data,
+  };
   const assignedNewcomerWcaIds = sources.assignedNewcomerWcaIds.outcome === 'ok'
     ? sources.assignedNewcomerWcaIds.data
     : null;
-  const events = applyPodiumDataToEvents(
-    sources.wcif,
-    livePodiums,
-    publishedPodiums,
-    competitionResults
-  );
 
   return {
     wcif: sources.wcif,
-    events,
+    events: applyPodiumDataToEvents(sources.wcif, competitionResults),
     competitionResults,
     assignedNewcomerWcaIds,
     unofficialPodiums: buildUnofficialPodiumStates(

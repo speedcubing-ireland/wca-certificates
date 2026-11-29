@@ -395,7 +395,7 @@ describe('PrintService', () => {
     ): CompetitionCertificateData {
       return buildCompetitionCertificateData({
         wcif,
-        livePodiums: {data: [], outcome: 'ok'},
+        liveRounds: {data: [], outcome: 'ok'},
         publishedPodiums: {data: [], outcome: 'ok'},
         competitionResults: {data: apiResults, outcome: 'ok'},
         assignedNewcomerWcaIds: {data: [], outcome: 'ok'},

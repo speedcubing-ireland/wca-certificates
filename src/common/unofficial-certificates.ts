@@ -1,15 +1,14 @@
 import {Result} from '@wca/helpers/lib/models/result';
-import type {Result as WcaApiResult} from '../wca-api/openapiClient';
+import type {Round} from '@wca/helpers/lib/models/round';
 import {WCIF} from './types';
-import {bestResultsPerPerson, getPodiumWarning, podiumByRanking, rankResultsByFormat} from './podium';
+import {getPodiumWarning, podiumByRanking, rankResultsByFormat} from './podium';
 import {
   buildPersonIndex,
+  CompetitionResults,
   filterPodiumResults,
-  mapApiResultsToPodiumResults,
-  mapWcifResultsToPodiumResults,
-  PodiumResult,
+  getRankedRoundResults,
 } from './podium-data';
-import {getFirstRoundGroup, getRoundTypeId} from './rounds';
+import {getFirstRoundGroup} from './rounds';
 
 /** Internal id passed to PrintService with official event ids */
 export const UNOFFICIAL_FASTEST_NEWCOMER_333_R1 = 'unofficial:fastest-newcomer-333-r1';
@@ -25,9 +24,11 @@ export interface UnofficialCertificateDefinition {
   label: string;
   eventIdForFormat: string;
   certificateEventName: string;
+  /** The rounds whose results this certificate is based on. */
+  getRounds: (wcif: WCIF) => Round[];
   buildState: (
     wcif: WCIF,
-    apiResults: WcaApiResult[],
+    competitionResults: CompetitionResults,
     countriesFilter: string,
     assignedNewcomerWcaIds: string[] | null
   ) => UnofficialPodiumState;
@@ -37,53 +38,24 @@ export function isUnofficialCertificateId(id: string): boolean {
   return id.startsWith('unofficial:');
 }
 
-interface Newcomer333Source {
-  format: string;
-  results: PodiumResult[];
-}
-
-function getNewcomer333Source(
-  wcif: WCIF,
-  apiResults: WcaApiResult[]
-): Newcomer333Source | null {
-  const event = wcif.events.find(candidate => candidate.id === '333');
-  const rounds = getFirstRoundGroup(event);
-  const format = rounds[0]?.format;
-  if (!event || !format) return null;
-
-  const personIndex = buildPersonIndex(wcif);
-  const wcifResults = mapWcifResultsToPodiumResults(
-    rounds.flatMap(round => round.results ?? []),
-    personIndex
-  );
-  const roundTypeIds = rounds.map((round, index) =>
-    getRoundTypeId(round, index + 1, event.rounds.length));
-  const publishedResults = mapApiResultsToPodiumResults(
-    apiResults.filter(result =>
-      result.event_id === '333' && roundTypeIds.includes(result.round_type_id)),
-    personIndex
-  );
-  const results = (publishedResults.length ? publishedResults : wcifResults)
-    .filter(result => result.best > 0);
-
-  return results.length
-    ? {format, results: bestResultsPerPerson(results, format)}
-    : null;
+function getNewcomer333Rounds(wcif: WCIF): Round[] {
+  return getFirstRoundGroup(wcif.events.find(event => event.id === '333'));
 }
 
 function buildFastestNewcomer333State(
   wcif: WCIF,
-  apiResults: WcaApiResult[],
+  competitionResults: CompetitionResults,
   countriesFilter: string,
   assignedNewcomerWcaIds: string[] | null
 ): UnofficialPodiumState {
-  if (assignedNewcomerWcaIds === null) {
-    return {hasSource: false, format: null, podium: []};
-  }
-  const source = getNewcomer333Source(wcif, apiResults);
-  if (!source) return {hasSource: false, format: null, podium: []};
+  const noSource: UnofficialPodiumState = {hasSource: false, format: null, podium: []};
+  const event = wcif.events.find(candidate => candidate.id === '333');
+  if (!event || assignedNewcomerWcaIds === null) return noSource;
 
   const personIndex = buildPersonIndex(wcif, assignedNewcomerWcaIds);
+  const source = getRankedRoundResults(event, getNewcomer333Rounds(wcif), competitionResults, personIndex);
+  if (!source) return noSource;
+
   const newcomers = source.results.filter(result => personIndex.isNewcomer(result.personId));
   const eligibleResults = filterPodiumResults(newcomers, countriesFilter);
   return {
@@ -99,6 +71,7 @@ export const UNOFFICIAL_CERTIFICATE_DEFINITIONS: readonly UnofficialCertificateD
     label: 'Fastest Newcomer (First Round)',
     eventIdForFormat: '333',
     certificateEventName: '3x3x3 Newcomer',
+    getRounds: getNewcomer333Rounds,
     buildState: buildFastestNewcomer333State,
   },
 ] as const;
@@ -116,14 +89,14 @@ export function createUnofficialCertificateSelection(): Record<string, boolean> 
 
 export function buildUnofficialPodiumStates(
   wcif: WCIF,
-  apiResults: WcaApiResult[],
+  competitionResults: CompetitionResults,
   countriesFilter: string,
   assignedNewcomerWcaIds: string[] | null = []
 ): Record<string, UnofficialPodiumState> {
   return Object.fromEntries(
     UNOFFICIAL_CERTIFICATE_DEFINITIONS.map(definition => [
       definition.id,
-      definition.buildState(wcif, apiResults, countriesFilter, assignedNewcomerWcaIds),
+      definition.buildState(wcif, competitionResults, countriesFilter, assignedNewcomerWcaIds),
     ])
   );
 }
