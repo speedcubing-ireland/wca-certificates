@@ -1,46 +1,23 @@
 import { Event, Person } from '@wca/helpers';
 
-/**
- * WCIF Extension
- */
 export interface WcifExtension {
   id: string;
   specUrl: string;
-  data: Record<string, unknown>;
+  data: unknown;
 }
 
-/**
- * Podium template extension data
- */
-export const CURRENT_TEMPLATE_VERSION = 2;
-
-export interface PodiumTemplateExtensionData {
-  templateVersion?: number;
-  podiumCertificateJson: string;
-  podiumCertificateStyleJson: string;
-  pageOrientation: 'landscape' | 'portrait';
-  backgroundForPreviewOnly: boolean;
-  countries: string;
-  xOffset: number;
-  yOffset: number;
-}
-
-/**
- * Competition summary from the unofficial WCA API
- */
-export interface Competition {
+export interface WCIF {
   id: string;
   name: string;
-  start_date: string;
-  end_date: string;
-  city: string;
-  country: string;
+  shortName: string;
+  persons: Person[];
+  events: Event[];
+  schedule: {startDate?: string};
+  competitorLimit: number | null;
+  extensions: WcifExtension[];
 }
 
-/**
- * Raw competition data from the unofficial API
- */
-export interface RawCompetition {
+export interface Competition {
   id: string;
   name: string;
   date: {
@@ -51,40 +28,11 @@ export interface RawCompetition {
   country: string;
 }
 
-/**
- * Response from the unofficial competitions API
- */
-export interface CompetitionsApiResponse {
-  items?: RawCompetition[];
-}
-
-/**
- * WCIF (WCA Competition Interchange Format) structure
- */
-export interface WCIF {
-  id: string;
-  name: string;
-  shortName: string;
-  persons: Person[];
-  events: Event[];
-  schedule: unknown;
-  competitorLimit: number | null;
-  extensions: WcifExtension[];
-}
-
-export interface WcaApiLoadOutcome<T> {
-  data: T;
-  outcome: 'ok' | 'not_found' | 'error';
-}
-
-/**
- * PDFMake document definition (minimal typing for this project)
- */
 export interface PdfDocument {
-  pageOrientation: 'landscape' | 'portrait' | string;
+  pageOrientation: 'landscape' | 'portrait';
   pageMargins: number[];
+  styles: Record<string, Record<string, unknown>>;
   content: PdfContentItem[];
-  styles: Record<string, unknown>;
   defaultStyle: Record<string, unknown>;
   background?: {
     image: string;
@@ -94,38 +42,20 @@ export interface PdfDocument {
 }
 
 export interface PdfContentItem {
-  text?: unknown;
-  alignment?: string;
-  margin?: number[];
+  text: unknown;
+  alignment: string;
+  margin: number[];
   pageBreak?: string;
-  columns?: PdfContentItem[];
-  stack?: PdfContentItem[];
-  width?: string | number;
-  style?: string;
-  table?: unknown;
-  layout?: string;
-  absolutePosition?: { x: number; y: number };
-  fontSize?: number;
-  bold?: boolean;
 }
 
-/**
- * PdfMake library interface (minimal typing for usage in this project)
- */
 export interface PdfMakeStatic {
   fonts: Record<string, { normal: string; bold: string; italics?: string; bolditalics?: string }>;
   createPdf(document: PdfDocument): {
-    download(filename: string): void;
-    open(): void;
     getBlob(callback: (blob: Blob) => void): void;
-    getDataUrl(callback: (dataUrl: string) => void): void;
     getBuffer(callback: (buffer: ArrayBuffer) => void): void;
   };
 }
 
-/**
- * PDF.js library interface (minimal typing for rendering PDF pages to canvas)
- */
 export interface PdfjsLib {
   getDocument(data: { data: ArrayBuffer }): { promise: Promise<PdfjsDocument> };
   GlobalWorkerOptions: { workerSrc: string };

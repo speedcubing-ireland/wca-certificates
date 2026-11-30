@@ -13,9 +13,6 @@ export default defineConfig({
     defaultCommandTimeout: 10000,
     requestTimeout: 10000,
     responseTimeout: 30000,
-    setupNodeEvents(on, config) {
-      // implement node event listeners here
-    },
     ...(process.env['CI'] && {
       reporter: 'junit',
       reporterOptions: {

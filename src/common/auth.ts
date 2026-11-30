@@ -4,189 +4,86 @@ import {environment} from '../environments/environment';
 const TOKEN_KEY = 'wca_access_token';
 const TOKEN_EXPIRES_AT_KEY = 'wca_access_token_expires_at';
 
+function parseExpiry(raw: string | null): number | null {
+  const expiresAt = Number(raw);
+  return raw && Number.isFinite(expiresAt) && expiresAt > 0 ? expiresAt : null;
+}
+
 @Injectable({
   providedIn: 'root'
 })
 export class AuthService implements OnDestroy {
-
   private ngZone = inject(NgZone);
-  accessToken = signal<string | null>(localStorage.getItem(TOKEN_KEY));
-  tokenExpiresAt = signal<number | null>(this.readStoredExpiry());
-  isLoggedIn = computed(() => {
-    const token = this.accessToken();
-    if (!token) return false;
-    return !this.isExpired(this.tokenExpiresAt());
-  });
+  private accessToken = signal<string | null>(null);
+  isLoggedIn = computed(() => this.accessToken() !== null);
+  private expiresAt: number | null = null;
 
   private storageListener = (event: StorageEvent) => {
-    this.ngZone.run(() => this.applyStorageEvent(event));
+    if (event.key === null || event.key === TOKEN_KEY || event.key === TOKEN_EXPIRES_AT_KEY) {
+      this.ngZone.run(() => this.syncFromStorage());
+    }
   };
-
-  private popupPollInterval: ReturnType<typeof setInterval> | null = null;
-  private expiryTimeout: ReturnType<typeof setTimeout> | null = null;
+  private popupPoll?: ReturnType<typeof setInterval>;
+  private expiryTimeout?: ReturnType<typeof setTimeout>;
 
   constructor() {
     window.addEventListener('storage', this.storageListener);
-    this.syncSessionFromStorage();
+    this.syncFromStorage();
   }
 
-  ngOnDestroy() {
+  ngOnDestroy(): void {
     window.removeEventListener('storage', this.storageListener);
-    this.clearPopupPoll();
-    this.clearExpiryTimeout();
+    clearInterval(this.popupPoll);
+    clearTimeout(this.expiryTimeout);
   }
 
   login(): void {
-    const redirectUri = `${environment.appUrl}callback.html`;
-    const url = `${environment.wcaUrl}/oauth/authorize` +
-      `?client_id=${encodeURIComponent(environment.wcaAppId)}` +
-      `&redirect_uri=${encodeURIComponent(redirectUri)}` +
-      `&response_type=token` +
-      `&scope=manage_competitions`;
+    const params = new URLSearchParams({
+      client_id: environment.wcaAppId,
+      redirect_uri: `${environment.appUrl}callback.html`,
+      response_type: 'token',
+      scope: 'manage_competitions',
+    });
+    const popup = window.open(`${environment.wcaUrl}/oauth/authorize?${params}`, 'wca_login', 'width=600,height=700');
+    if (!popup) return;
 
-    const popup = window.open(url, 'wca_login', 'width=600,height=700');
-
-    if (popup) {
-      this.clearPopupPoll();
-      this.popupPollInterval = setInterval(() => {
-        if (popup.closed) {
-          this.clearPopupPoll();
-          // Re-read auth state from localStorage (popup may have written it)
-          this.ngZone.run(() => {
-            this.syncSessionFromStorage();
-          });
-        }
-      }, 500);
-    }
+    clearInterval(this.popupPoll);
+    this.popupPoll = setInterval(() => {
+      if (popup.closed) {
+        clearInterval(this.popupPoll);
+        this.ngZone.run(() => this.syncFromStorage());
+      }
+    }, 500);
   }
 
   logout(): void {
-    this.clearSession();
-  }
-
-  getValidAccessToken(): string | null {
-    const token = this.accessToken();
-    if (!token) return null;
-    if (this.isExpired(this.tokenExpiresAt())) {
-      this.clearSession();
-      return null;
-    }
-    return token;
-  }
-
-  private clearPopupPoll(): void {
-    if (this.popupPollInterval !== null) {
-      clearInterval(this.popupPollInterval);
-      this.popupPollInterval = null;
-    }
-  }
-
-  private syncSessionFromStorage(): void {
-    const token = localStorage.getItem(TOKEN_KEY);
-    const expiresAt = this.readStoredExpiry();
-
-    if (token && this.isExpired(expiresAt)) {
-      this.clearSession();
-      return;
-    }
-
-    this.accessToken.set(token);
-    this.tokenExpiresAt.set(expiresAt);
-    this.scheduleExpiry(expiresAt);
-  }
-
-  private applyStorageEvent(event: StorageEvent): void {
-    if (event.key === TOKEN_KEY) {
-      this.applyTokenUpdate(event.newValue);
-      return;
-    }
-
-    if (event.key === TOKEN_EXPIRES_AT_KEY) {
-      this.applyExpiryUpdate(event.newValue);
-      return;
-    }
-
-    if (event.key === null) {
-      this.syncSessionFromStorage();
-    }
-  }
-
-  private applyTokenUpdate(token: string | null): void {
-    if (!token) {
-      this.accessToken.set(null);
-      this.tokenExpiresAt.set(null);
-      this.clearExpiryTimeout();
-      return;
-    }
-
-    // Use expiry from storage when available, but ignore stale/expired values
-    // so token+expiry events arriving in sequence don't clear a fresh login.
-    const expiresAt = this.readStoredExpiry();
-    const safeExpiry = this.isExpired(expiresAt) ? null : expiresAt;
-    this.accessToken.set(token);
-    this.tokenExpiresAt.set(safeExpiry);
-    this.scheduleExpiry(safeExpiry);
-  }
-
-  private applyExpiryUpdate(rawExpiry: string | null): void {
-    const expiresAt = this.parseExpiry(rawExpiry);
-    this.tokenExpiresAt.set(expiresAt);
-
-    if (!this.accessToken()) {
-      this.clearExpiryTimeout();
-      return;
-    }
-
-    if (this.isExpired(expiresAt)) {
-      this.clearSession();
-      return;
-    }
-
-    this.scheduleExpiry(expiresAt);
-  }
-
-  private readStoredExpiry(): number | null {
-    return this.parseExpiry(localStorage.getItem(TOKEN_EXPIRES_AT_KEY));
-  }
-
-  private parseExpiry(raw: string | null): number | null {
-    if (!raw) return null;
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-  }
-
-  private isExpired(expiresAt: number | null): boolean {
-    return expiresAt !== null && Date.now() >= expiresAt;
-  }
-
-  private scheduleExpiry(expiresAt: number | null): void {
-    this.clearExpiryTimeout();
-
-    if (expiresAt === null) return;
-
-    const msUntilExpiry = expiresAt - Date.now();
-    if (msUntilExpiry <= 0) {
-      this.clearSession();
-      return;
-    }
-
-    this.expiryTimeout = setTimeout(() => {
-      this.ngZone.run(() => this.clearSession());
-    }, msUntilExpiry);
-  }
-
-  private clearExpiryTimeout(): void {
-    if (this.expiryTimeout !== null) {
-      clearTimeout(this.expiryTimeout);
-      this.expiryTimeout = null;
-    }
-  }
-
-  private clearSession(): void {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(TOKEN_EXPIRES_AT_KEY);
-    this.accessToken.set(null);
-    this.tokenExpiresAt.set(null);
-    this.clearExpiryTimeout();
+    this.syncFromStorage();
+  }
+
+  // The expiry timer may not have fired yet: browsers throttle timers in background tabs.
+  getValidAccessToken(): string | null {
+    if (this.isExpired()) this.logout();
+    return this.accessToken();
+  }
+
+  private isExpired(): boolean {
+    return this.expiresAt !== null && Date.now() >= this.expiresAt;
+  }
+
+  private syncFromStorage(): void {
+    const token = localStorage.getItem(TOKEN_KEY);
+    this.expiresAt = token ? parseExpiry(localStorage.getItem(TOKEN_EXPIRES_AT_KEY)) : null;
+    if (this.isExpired()) {
+      this.logout();
+      return;
+    }
+
+    this.accessToken.set(token);
+    clearTimeout(this.expiryTimeout);
+    if (this.expiresAt !== null) {
+      this.expiryTimeout = setTimeout(() => this.ngZone.run(() => this.logout()), this.expiresAt - Date.now());
+    }
   }
 }

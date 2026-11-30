@@ -1,25 +1,22 @@
 <div class="wrapper">
-  <!-- Header -->
   <div class="header">
     <div class="flex items-center justify-between" style="width: 100%;">
       <div class="flex items-center">
         <h1>WCA Competition Certificates</h1>
-        <h6>{{version()}}</h6>
+        <h6>{{ version }}</h6>
       </div>
       <div class="auth-section">
         @if (authService.isLoggedIn()) {
           <button class="btn-secondary" (click)="logout()">Log Out (WCA)</button>
         } @else {
-          <button class="btn-secondary" (click)="login()">Log In (WCA)</button>
+          <button class="btn-secondary" (click)="authService.login()">Log In (WCA)</button>
         }
       </div>
     </div>
   </div>
 
-  <!-- Main Content -->
   <div class="content">
 
-    <!-- COMPETITION SELECTION -->
     @if (!competitionId) {
       <div class="comp-selection">
         <h2>Select Competition</h2>
@@ -27,72 +24,29 @@
 
         @if (authService.isLoggedIn()) {
 
-        @if (competitionsToChooseFrom) {
-
-          <!-- IN PROGRESS COMPETITIONS -->
-          @if (inProgressCompetitions.length > 0) {
-            <div class="comp-category">
-              <div class="comp-category-header">
-                <h3 style="color: var(--success-color); margin: 0; font-size: 14px; text-transform: uppercase; letter-spacing: 0.5px;">
-                  ● In Progress ({{ inProgressCompetitions.length }})
-                </h3>
+        @if (competitionGroups) {
+          @for (group of competitionGroups; track group.title) {
+            @if (group.competitions.length) {
+              <div class="comp-category">
+                <div class="comp-category-header">
+                  <h3 [style.color]="group.color" style="margin: 0; font-size: 14px; text-transform: uppercase; letter-spacing: 0.5px;">
+                    {{ group.title }} ({{ group.competitions.length }})
+                  </h3>
+                </div>
+                <div class="comp-grid">
+                  @for (comp of group.competitions; track comp.id) {
+                    <button class="competition {{ group.className }}"
+                            (click)="handleCompetitionSelected(comp.id)"
+                            [title]="comp.name + ' • ' + formatCompetitionDate(comp)">
+                      <div class="comp-name">{{ comp.name }}</div>
+                      <div class="comp-date">{{ formatCompetitionDate(comp) }}</div>
+                    </button>
+                  }
+                </div>
               </div>
-              <div class="comp-grid">
-                @for (comp of inProgressCompetitions; track comp.id) {
-                  <button class="competition competition-active"
-                          (click)="handleCompetitionSelected(comp.id)"
-                          [title]="comp.name + ' • ' + formatCompetitionDate(comp)">
-                    <div class="comp-name">{{ comp.name }}</div>
-                    <div class="comp-date">{{ formatCompetitionDate(comp) }}</div>
-                  </button>
-                }
-              </div>
-            </div>
+            }
           }
 
-          <!-- FUTURE COMPETITIONS -->
-          @if (futureCompetitions.length > 0) {
-            <div class="comp-category">
-              <div class="comp-category-header">
-                <h3 style="color: var(--accent-primary); margin: 0; font-size: 14px; text-transform: uppercase; letter-spacing: 0.5px;">
-                  ↗ Upcoming ({{ futureCompetitions.length }})
-                </h3>
-              </div>
-              <div class="comp-grid">
-                @for (comp of futureCompetitions; track comp.id) {
-                  <button class="competition competition-future"
-                          (click)="handleCompetitionSelected(comp.id)"
-                          [title]="comp.name + ' • ' + formatCompetitionDate(comp)">
-                    <div class="comp-name">{{ comp.name }}</div>
-                    <div class="comp-date">{{ formatCompetitionDate(comp) }}</div>
-                  </button>
-                }
-              </div>
-            </div>
-          }
-
-          <!-- PAST COMPETITIONS -->
-          @if (pastCompetitions.length > 0) {
-            <div class="comp-category">
-              <div class="comp-category-header">
-                <h3 style="color: var(--text-muted); margin: 0; font-size: 14px; text-transform: uppercase; letter-spacing: 0.5px;">
-                  ✓ Completed ({{ pastCompetitions.length }})
-                </h3>
-              </div>
-              <div class="comp-grid">
-                @for (comp of pastCompetitions; track comp.id) {
-                  <button class="competition competition-past"
-                          (click)="handleCompetitionSelected(comp.id)"
-                          [title]="comp.name + ' • ' + formatCompetitionDate(comp)">
-                    <div class="comp-name">{{ comp.name }}</div>
-                    <div class="comp-date">{{ formatCompetitionDate(comp) }}</div>
-                  </button>
-                }
-              </div>
-            </div>
-          }
-
-          <!-- Custom Competition Input -->
           <div class="custom-comp">
             <label for="custom-comp-id" style="color: var(--text-secondary); font-size: 12px; min-width: 120px;">Custom ID:</label>
             <input id="custom-comp-id"
@@ -103,14 +57,9 @@
             <button class="btn-secondary" (click)="handleCompetitionSelected(customCompetitionId)">Load</button>
           </div>
 
-          @if (competitionsToChooseFrom && competitionsToChooseFrom.length === 0) {
+          @if (!hasCompetitions) {
             <div style="text-align: center; color: var(--warning-color); padding: 20px; background: var(--bg-tertiary); border-radius: 4px; margin-top: 16px;">
               No Irish competitions found in the selected date range
-            </div>
-          }
-          @if (!competitionsToChooseFrom) {
-            <div style="text-align: center; color: var(--text-secondary); padding: 20px; background: var(--bg-tertiary); border-radius: 4px; margin-top: 16px;">
-              Loading competitions...
             </div>
           }
         }
@@ -118,30 +67,27 @@
         } @else {
           <div style="text-align: center; padding: 40px 20px; background: var(--bg-tertiary); border-radius: 8px; margin-top: 16px;">
             <p style="color: var(--text-secondary); margin-bottom: 16px;">Please log in with your WCA account to access competitions.</p>
-            <button class="btn-primary" (click)="login()">Log In (WCA)</button>
+            <button class="btn-primary" (click)="authService.login()">Log In (WCA)</button>
           </div>
         }
       </div>
     }
 
-    <!-- MAIN INTERFACE -->
     @if (competitionId && wcif) {
       <div class="comp-interface">
 
-        <!-- Competition Header -->
         <div class="comp-header">
           <div style="flex: 1; min-width: 0;">
             <h2 class="comp-title">{{ competitionId }}</h2>
             <div style="color: var(--text-secondary); font-size: 12px; margin-top: 4px;">
-              {{ events?.length }} events • {{ acceptedPersons }} competitors
+              {{ wcif.events.length }} events • {{ acceptedPersons }} competitors
             </div>
           </div>
           <div class="comp-actions">
-            <button class="btn-secondary" (click)="handleRefreshCompetition()">Refresh Data</button>
+            <button class="btn-secondary" (click)="loadCompetition()">Refresh Data</button>
           </div>
         </div>
 
-        <!-- Saved Templates -->
         <div class="template-actions">
           <h3>Saved Templates</h3>
           <p class="template-hint">Background images are not included in saved templates.</p>
@@ -170,20 +116,32 @@
           }
         </div>
 
-        <!-- Tabs -->
         <mat-tab-group [selectedIndex]="selectedTabIndex" (selectedIndexChange)="onTabChange($event)">
 
-          <!-- PODIUM CERTIFICATES TAB -->
           <mat-tab label="Podium Certificates">
             <div class="events-section">
-              @if (state === 'REFRESHING') {
+              <ng-template #awardRows let-awards>
+                @for (award of awards; track award.id) {
+                  <tr class="event-row"
+                      (click)="toggleAward(award)"
+                      [class.selected]="selectedAwardIds.has(award.id)">
+                    <td>
+                      <input type="checkbox"
+                             class="event-checkbox"
+                             [checked]="selectedAwardIds.has(award.id)"
+                             (click)="$event.stopPropagation(); toggleAward(award)">
+                    </td>
+                    <td style="font-weight: 500;">{{ award.label }}</td>
+                    <td class="event-warning">{{ warning(award) }}</td>
+                  </tr>
+                }
+              </ng-template>
+
+              @if (loading) {
                 <div class="status-refreshing">
                   Refreshing competition data...
                 </div>
-              }
-
-              @if (state !== 'REFRESHING') {
-                <!-- Events Table -->
+              } @else {
                 <table class="events-table">
                   <thead>
                     <tr>
@@ -193,25 +151,12 @@
                     </tr>
                   </thead>
                   <tbody>
-                    @for (event of events; track event.id) {
-                      <tr class="event-row"
-                          (click)="toggleEventSelection(event, $event)"
-                          [class.selected]="event.printCertificate">
-                        <td>
-                          <input type="checkbox"
-                                 class="event-checkbox"
-                                 [(ngModel)]="event.printCertificate"
-                                 (click)="$event.stopPropagation()">
-                        </td>
-                        <td style="font-weight: 500;">{{ printService.getEventName(event.id) }}</td>
-                        <td class="event-warning">{{ getWarningIfAny(event.id) }}</td>
-                      </tr>
-                    }
+                    <ng-container *ngTemplateOutlet="awardRows; context: {$implicit: officialAwards}" />
                   </tbody>
                 </table>
 
                 <h3 class="unofficial-section-title" style="margin-top: 24px; margin-bottom: 8px; font-size: 1.1rem; font-weight: 600;">Unofficial awards</h3>
-                <table class="events-table unofficial-events-table">
+                <table class="events-table">
                   <thead>
                     <tr>
                       <th style="width: 60px;">Print</th>
@@ -220,33 +165,19 @@
                     </tr>
                   </thead>
                   <tbody>
-                    @for (row of unofficialCertificateRows; track row.id) {
-                      <tr class="event-row"
-                          (click)="toggleUnofficialCertificate(row.id, $event)"
-                          [class.selected]="unofficialCertificatePrint[row.id]">
-                        <td>
-                          <input type="checkbox"
-                                 class="event-checkbox"
-                                 [(ngModel)]="unofficialCertificatePrint[row.id]"
-                                 (click)="$event.stopPropagation()">
-                        </td>
-                        <td style="font-weight: 500;">{{ row.label }}</td>
-                        <td class="event-warning">{{ getUnofficialWarning(row.id) }}</td>
-                      </tr>
-                    }
+                    <ng-container *ngTemplateOutlet="awardRows; context: {$implicit: unofficialAwards}" />
                   </tbody>
                 </table>
 
-                <!-- Download Actions -->
                 <div style="display: flex; gap: 12px; margin-top: 20px; flex-wrap: wrap; align-items: center;">
                   <button class="btn-primary"
-                          (click)="printCertificatesAsPdf()"
-                          [disabled]="printDisabled()">
+                          (click)="printCertificates(false)"
+                          [disabled]="!selectedAwardIds.size">
                     Download PDF
                   </button>
                   <button class="btn-secondary"
-                          (click)="printCertificatesAsPreview()"
-                          [disabled]="printDisabled()">
+                          (click)="printCertificates(true)"
+                          [disabled]="!selectedAwardIds.size">
                     Preview
                   </button>
                   @if (printService.background && printService.backgroundForPreviewOnly) {
@@ -262,11 +193,9 @@
             </div>
           </mat-tab>
 
-          <!-- CUSTOMIZE PODIUM TAB -->
           <mat-tab label="Customize Podium">
             <div class="p-4">
 
-              <!-- Visual editor -->
               <div class="mb-4">
                 <div class="field-label">Certificate Layout:</div>
                 <app-certificate-editor
@@ -290,7 +219,6 @@
                 <button class="btn-secondary" style="margin-left: 8px;" (click)="printService.resetPodiumCertificateStyleJson()">Reset to Default Style</button>
               </div>
 
-              <!-- Additional Options -->
               <div class="flex flex-col gap-4">
                 <div class="flex items-center gap-4">
                   <label for="podium-background" class="field-label-inline">Background:</label>
@@ -323,7 +251,6 @@
                 <div class="flex items-center gap-4">
                   <label for="podium-countries" class="field-label-inline">Countries filter:</label>
                   <input id="podium-countries" [(ngModel)]='printService.countries'
-                         (ngModelChange)="onCountriesFilterChange()"
                          type="text"
                          placeholder="ISO codes (semicolon-separated)"
                          style="flex: 1; max-width: 300px;"/>
@@ -337,22 +264,19 @@
       </div>
     }
 
-    <!-- Error Display -->
     @if (error) {
       <div class="error-message">
         <strong>Error:</strong> {{error.toString()}}
       </div>
     }
 
-    <!-- Loading Display -->
-    @if (loading) {
+    @if (loading && !wcif) {
       <div class="loading-message">
         Loading competition data...
       </div>
     }
   </div>
 
-  <!-- Footer -->
   <div class="footer">
     <a href="https://github.com/speedcubing-ireland/wca-certificates" target="_blank">Source Code</a>
   </div>

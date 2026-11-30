@@ -35,13 +35,10 @@ export class CertificateEditorComponent implements OnInit, OnDestroy, OnChanges,
 
   @ViewChild('previewCanvas') canvasRef: ElementRef<HTMLCanvasElement>;
 
-  /** Whether the PDF is currently being regenerated */
   loading = true;
-  /** Whether we have rendered at least once */
   hasRendered = false;
   previewError: string | null = null;
 
-  /** Drag state */
   dragging = false;
   lockX = true;
   lockY = false;
@@ -50,11 +47,9 @@ export class CertificateEditorComponent implements OnInit, OnDestroy, OnChanges,
   private dragStartOffsetX = 0;
   private dragStartOffsetY = 0;
 
-  /** Bound event handlers (so we can remove them) */
   private boundOnMouseMove = this.onMouseMove.bind(this);
   private boundOnMouseUp = this.onMouseUp.bind(this);
 
-  /** Toggle raw JSON editor below offset controls */
   showLayoutJsonEditor = false;
   layoutJsonDraft = '';
   layoutJsonError: string | null = null;
@@ -115,8 +110,6 @@ export class CertificateEditorComponent implements OnInit, OnDestroy, OnChanges,
     }
   }
 
-  // --- Computed dimensions ---
-
   get pdfWidth(): number {
     return this.orientation === 'landscape' ? PDF_LANDSCAPE_WIDTH : PDF_PORTRAIT_WIDTH;
   }
@@ -133,24 +126,19 @@ export class CertificateEditorComponent implements OnInit, OnDestroy, OnChanges,
     return this.pdfHeight * this.scale;
   }
 
-  /** Max horizontal offset (half the page width) */
   get maxXOffset(): number {
     return Math.round(this.pdfWidth / 2);
   }
 
-  /** Max vertical offset (half the page height) */
   get maxYOffset(): number {
     return Math.round(this.pdfHeight / 2);
   }
 
-  /** CSS translate for the canvas, converting pt offsets to preview px */
   get canvasTranslate(): string {
     const px = this.xOffset * this.scale;
     const py = this.yOffset * this.scale;
     return `translate(${px}px, ${py}px)`;
   }
-
-  // --- Offset controls ---
 
   onXOffsetChange(value: number): void {
     this.xOffset = Number(value);
@@ -173,8 +161,6 @@ export class CertificateEditorComponent implements OnInit, OnDestroy, OnChanges,
     this.layoutJsonError = null;
     this.templateJsonChange.emit(value);
   }
-
-  // --- Drag support (offsets only — no PDF regeneration needed) ---
 
   onMouseDown(event: MouseEvent): void {
     event.preventDefault();
@@ -214,8 +200,6 @@ export class CertificateEditorComponent implements OnInit, OnDestroy, OnChanges,
     document.removeEventListener('mouseup', this.boundOnMouseUp);
   }
 
-  // --- PDF rendering to canvas via PDF.js ---
-
   regeneratePdf(): void {
     if (!this.canvasRef) return;
     this.loading = true;
@@ -242,13 +226,11 @@ export class CertificateEditorComponent implements OnInit, OnDestroy, OnChanges,
     const pdf = await pdfjsLib.getDocument({data: buffer}).promise;
     const page = await pdf.getPage(1);
 
-    // Scale to fit PREVIEW_WIDTH
     const viewport = page.getViewport({scale: this.scale});
     canvas.width = viewport.width;
     canvas.height = viewport.height;
 
     const ctx = canvas.getContext('2d');
-    // Clear to transparent
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     await page.render({

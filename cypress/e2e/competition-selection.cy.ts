@@ -1,133 +1,42 @@
 /// <reference types="cypress" />
 
-describe('Competition Selection', () => {
-  beforeEach(() => {
-    // Intercept the Irish competitions API call (from GitHub raw)
-    cy.intercept('GET', '**/speedcubing-ireland/wca-analysis/api/competitions/IE.json', {
-      fixture: 'competitions.json'
-    }).as('getIrishCompetitions');
-
-    cy.intercept('GET', '**/speedcubing-ireland/wca-analysis/api/competitions/GB.json', {
-      fixture: 'competitions-gb.json'
-    }).as('getUKCompetitions');
-
+describe('Competition selection', () => {
+  it('should list competitions and open the one clicked', () => {
     cy.visit('/');
-  });
-
-  it('should display app header with correct title', () => {
-    cy.get('h1').should('contain', 'WCA Competition Certificates');
-  });
-
-  it('should load and display competitions', () => {
-    cy.wait(['@getIrishCompetitions', '@getUKCompetitions']);
-    cy.get('.comp-selection').should('be.visible');
-    cy.get('h2').should('contain', 'Select Competition');
-  });
-
-  it('should display competition categories (In Progress, Upcoming, Completed)', () => {
-    cy.wait(['@getIrishCompetitions', '@getUKCompetitions']);
-    // Check that category headers can exist (they appear based on competition dates)
-    cy.get('.comp-selection').should('be.visible');
-    // The actual categories displayed depend on the fixture data relative to current date
     cy.get('.comp-category').should('have.length.at.least', 1);
-  });
-
-  it('should navigate to competition view when clicking a competition', () => {
-    // Mock the WCIF API response
-    cy.intercept('GET', '**/api/v0/competitions/*/wcif/version/2', {
-      fixture: 'wcif.json'
-    }).as('getWcif');
-
-    cy.wait(['@getIrishCompetitions', '@getUKCompetitions']);
-
-    // Click on a competition button
     cy.get('.competition').first().click();
 
-    cy.wait('@getWcif');
-
-    // Should show the competition interface
-    cy.get('.comp-interface', { timeout: 10000 }).should('be.visible');
-    cy.get('.comp-title').should('be.visible');
+    cy.waitForCompetitionLoad();
+    cy.location('search').should('contain', 'competition=');
   });
 
-  it('should allow entering custom competition ID', () => {
-    cy.wait(['@getIrishCompetitions', '@getUKCompetitions']);
-
-    // Check custom competition input exists
-    cy.get('input[placeholder="Enter competition ID"]').should('be.visible');
-    cy.contains('button', 'Load').should('be.visible');
-  });
-
-  it('should load custom competition when ID is entered', () => {
-    cy.intercept('GET', '**/api/v0/competitions/CustomComp2024/wcif/version/2', {
-      fixture: 'wcif.json'
-    }).as('getCustomWcif');
-
-    cy.wait(['@getIrishCompetitions', '@getUKCompetitions']);
-
-    // Enter custom competition ID
+  it('should open a competition by ID', () => {
+    cy.visit('/');
     cy.get('input[placeholder="Enter competition ID"]').type('CustomComp2024');
     cy.contains('button', 'Load').click();
 
-    cy.wait('@getCustomWcif');
-
-    // Should show the competition interface
-    cy.get('.comp-interface', { timeout: 10000 }).should('be.visible');
+    cy.waitForCompetitionLoad();
+    cy.get('.comp-title').should('contain', 'CustomComp2024');
+    cy.location('search').should('contain', 'competition=CustomComp2024');
   });
 
-  it('should display error message for invalid competition ID', () => {
-    cy.intercept('GET', '**/api/v0/competitions/InvalidComp/wcif/version/2', {
+  it('should show that the competition is loading', () => {
+    cy.intercept('GET', '**/api/v0/competitions/*/wcif/version/2', { fixture: 'wcif.json', delay: 1000 });
+    cy.visit('/');
+    cy.get('.competition').first().click();
+
+    cy.get('.loading-message').should('be.visible');
+    cy.waitForCompetitionLoad();
+  });
+
+  it('should show the error when a competition fails to load', () => {
+    cy.intercept('GET', '**/api/v0/competitions/*/wcif/version/2', {
       statusCode: 404,
-      body: { error: 'Competition not found' }
-    }).as('getInvalidWcif');
-
-    cy.wait(['@getIrishCompetitions', '@getUKCompetitions']);
-
-    cy.get('input[placeholder="Enter competition ID"]').type('InvalidComp');
-    cy.contains('button', 'Load').click();
-
-    cy.wait('@getInvalidWcif');
-
-    // Should show error message
-    cy.get('.error-message', { timeout: 10000 }).should('be.visible');
-  });
-
-  it('should display footer link', () => {
-    cy.get('.footer').should('be.visible');
-    cy.get('.footer a[href*="github.com"]').should('contain', 'Source Code');
-  });
-});
-
-describe('Competition Selection - Login Gate', () => {
-  beforeEach(() => {
-    cy.intercept('GET', '**/speedcubing-ireland/wca-analysis/api/competitions/IE.json', {
-      fixture: 'competitions.json'
-    }).as('getIrishCompetitions');
-
-    cy.intercept('GET', '**/speedcubing-ireland/wca-analysis/api/competitions/GB.json', {
-      fixture: 'competitions-gb.json'
-    }).as('getUKCompetitions');
-  });
-
-  it('should hide competition list and show login prompt when not logged in', () => {
-    window.localStorage.removeItem('wca_access_token');
+      body: { error: 'Competition not found' },
+    });
     cy.visit('/');
-    cy.wait(['@getIrishCompetitions', '@getUKCompetitions']);
+    cy.get('.competition').first().click();
 
-    cy.get('.comp-selection').should('be.visible');
-    cy.get('h2').should('contain', 'Select Competition');
-    cy.contains('Please log in with your WCA account to access competitions').should('be.visible');
-    cy.get('.competition').should('not.exist');
-    cy.get('input[placeholder="Enter competition ID"]').should('not.exist');
-  });
-
-  it('should show competition list when logged in', () => {
-    cy.visit('/');
-    cy.wait(['@getIrishCompetitions', '@getUKCompetitions']);
-
-    cy.get('.comp-selection').should('be.visible');
-    cy.contains('Please log in with your WCA account to access competitions').should('not.exist');
-    cy.get('.comp-category').should('have.length.at.least', 1);
-    cy.get('input[placeholder="Enter competition ID"]').should('be.visible');
+    cy.get('.error-message').should('contain', 'Competition not found');
   });
 });

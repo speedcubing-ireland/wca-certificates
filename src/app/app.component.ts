@@ -2,48 +2,56 @@ import {Component, ViewEncapsulation, inject, effect, EffectRef} from '@angular/
 import {CommonModule} from '@angular/common';
 import {FormsModule} from '@angular/forms';
 import {MatTabsModule} from '@angular/material/tabs';
+import {HttpErrorResponse} from '@angular/common/http';
+import {finalize} from 'rxjs';
 import {ApiService} from '../common/api';
 import {PrintService} from '../common/print';
 import {AuthService} from '../common/auth';
-import {TemplateExtensionService} from '../common/template-extension';
-import { environment } from '../environments/environment';
-import { Competition, WCIF } from '../common/types';
-import { CertificateEditorComponent } from './certificate-editor/certificate-editor.component';
-import {
-  UNOFFICIAL_CERTIFICATE_DEFINITIONS,
-  createUnofficialCertificateSelection,
-} from '../common/unofficial-certificates';
-import {
-  EventWithPodium,
-} from '../common/podium-data';
-import {
-  applyCountriesFilter,
-  buildCompetitionCertificateData,
-  CompetitionApiSources,
-  CompetitionCertificateData,
-  computeEventWarnings,
-  computeUnofficialWarnings,
-  shouldGenerateBlankUnofficialCertificates,
-} from '../common/competition-certificate-data';
+import {TemplateExtensionService, TemplateLoadResult} from '../common/template-extension';
+import {environment} from '../environments/environment';
+import {Competition, WCIF} from '../common/types';
+import {Award, awardPodium, awardWarning, buildAwards} from '../common/awards';
+import {CertificateEditorComponent} from './certificate-editor/certificate-editor.component';
 
-/** Parse competition and tab from URL search params */
-export function parseUrlParams(search: string): { competitionId: string | null; tab: string | null } {
-  const params = new URLSearchParams(search);
-  return {
-    competitionId: params.get('competition'),
-    tab: params.get('tab'),
-  };
+const CUSTOMIZE_TAB = {index: 1, name: 'customize'};
+
+export interface CompetitionGroup {
+  title: string;
+  className: string;
+  color: string;
+  competitions: Competition[];
 }
 
-/** Convert a tab name from URL to mat-tab index */
-export function tabNameToIndex(name: string | null): number {
-  return name === 'customize' ? 1 : 0;
+export function groupCompetitions(competitions: Competition[], today = new Date()): CompetitionGroup[] {
+  const day = today.toLocaleDateString('en-CA'); // YYYY-MM-DD, like the competition dates
+  const byStart = (a: Competition, b: Competition) => a.date.from.localeCompare(b.date.from);
+  return [
+    {
+      title: '● In Progress',
+      className: 'competition-active',
+      color: 'var(--success-color)',
+      competitions: competitions.filter(({date}) => date.from <= day && day <= date.till).sort(byStart),
+    },
+    {
+      title: '↗ Upcoming',
+      className: 'competition-future',
+      color: 'var(--accent-primary)',
+      competitions: competitions.filter(({date}) => date.from > day).sort(byStart),
+    },
+    {
+      title: '✓ Completed',
+      className: 'competition-past',
+      color: 'var(--text-muted)',
+      competitions: competitions.filter(({date}) => date.till < day).sort((a, b) => b.date.till.localeCompare(a.date.till)),
+    },
+  ];
 }
 
-/** Convert a mat-tab index to URL tab name (null means default/podium, omit from URL) */
-export function tabIndexToName(index: number): string | null {
-  return index === 1 ? 'customize' : null;
+function errorMessage(error: HttpErrorResponse, fallback: string): string {
+  return error.error?.error || error.message || fallback;
 }
+
+const TEMPLATE_MIGRATED_MESSAGE = 'Saved template was from an older version — layout has been reset to default.';
 
 @Component({
     selector: 'app-root',
@@ -54,101 +62,73 @@ export function tabIndexToName(index: number): string | null {
     imports: [CommonModule, FormsModule, MatTabsModule, CertificateEditorComponent]
 })
 export class AppComponent {
-  state: 'PRINT' | 'REFRESHING' = 'PRINT';
-
-  // Info about competitions managed by user
-  competitionsToChooseFrom: Competition[] | null = null;
-  inProgressCompetitions: Competition[] = [];
-  pastCompetitions: Competition[] = [];
-  futureCompetitions: Competition[] = [];
-  competitionId: string;
-  customCompetitionId: string;
-  events: EventWithPodium[] = [];
-  wcif: WCIF | null = null;
-  certificateData: CompetitionCertificateData | null = null;
-  eventWarnings: Record<string, string> = {};
-  unofficialWarnings: Record<string, string> = {};
-  error: string;
-  loading: boolean;
+  readonly version = environment.version;
 
   apiService = inject(ApiService);
   printService = inject(PrintService);
   authService = inject(AuthService);
   templateExtensionService = inject(TemplateExtensionService);
 
+  competitionGroups: CompetitionGroup[] | null = null;
+  competitionId = '';
+  customCompetitionId = '';
+  wcif: WCIF | null = null;
+  awards: Award[] = [];
+  selectedAwardIds = new Set<string>();
+  error = '';
+  loading = false;
+
   savingTemplate = false;
   reloadingTemplate = false;
   templateMessage: { text: string; type: 'success' | 'info' | 'error' } | null = null;
   private messageTimeout: ReturnType<typeof setTimeout> | null = null;
 
-  readonly unofficialCertificateRows = UNOFFICIAL_CERTIFICATE_DEFINITIONS;
-  unofficialCertificatePrint = createUnofficialCertificateSelection();
-
-  // URL bookmarking support
   selectedTabIndex = 0;
   pendingNavigation: { competitionId: string; tabIndex: number } | null = null;
 
   constructor() {
-      this.readUrlParams();
-      this.handleGetCompetitions();
-
-      // Watch for login state changes to handle URL-based deep linking
-      if (this.pendingNavigation) {
-        const ref: EffectRef = effect(() => {
-          if (this.authService.isLoggedIn()) {
-            this.applyPendingNavigation();
-            ref.destroy();
-          }
-        });
-      }
-  }
-
-  handleGetCompetitions() {
-    this.apiService.getIrishCompetitions().subscribe(comps => {
-      this.competitionsToChooseFrom = comps;
-      this.categorizeCompetitions();
-    });
-  }
-
-  categorizeCompetitions() {
-    if (!this.competitionsToChooseFrom) return;
-
-    const today = new Date();
-    today.setHours(0, 0, 0, 0); // Reset to start of day for accurate comparison
-
-    this.inProgressCompetitions = [];
-    this.pastCompetitions = [];
-    this.futureCompetitions = [];
-
-    this.competitionsToChooseFrom.forEach(comp => {
-      const startDate = new Date(comp.start_date);
-      const endDate = new Date(comp.end_date);
-      
-      // Reset time part for accurate comparison
-      startDate.setHours(0, 0, 0, 0);
-      endDate.setHours(23, 59, 59, 999);
-
-      if (today >= startDate && today <= endDate) {
-        this.inProgressCompetitions.push(comp);
-      } else if (today > endDate) {
-        this.pastCompetitions.push(comp);
-      } else {
-        this.futureCompetitions.push(comp);
-      }
+    this.readUrlParams();
+    this.apiService.getIrishCompetitions().subscribe(competitions => {
+      this.competitionGroups = groupCompetitions(competitions);
     });
 
-    // Sort each category by date
-    this.inProgressCompetitions.sort((a, b) => new Date(a.start_date).getTime() - new Date(b.start_date).getTime());
-    this.futureCompetitions.sort((a, b) => new Date(a.start_date).getTime() - new Date(b.start_date).getTime());
-    this.pastCompetitions.sort((a, b) => new Date(b.end_date).getTime() - new Date(a.end_date).getTime()); // Most recent first
+    if (this.pendingNavigation) {
+      const ref: EffectRef = effect(() => {
+        if (this.authService.isLoggedIn()) {
+          this.applyPendingNavigation();
+          ref.destroy();
+        }
+      });
+    }
+  }
+
+  get hasCompetitions(): boolean {
+    return !!this.competitionGroups?.some(group => group.competitions.length);
+  }
+
+  get officialAwards(): Award[] {
+    return this.awards.filter(award => award.official);
+  }
+
+  get unofficialAwards(): Award[] {
+    return this.awards.filter(award => !award.official);
+  }
+
+  get selectedAwards(): Award[] {
+    return this.awards.filter(award => this.selectedAwardIds.has(award.id));
+  }
+
+  get acceptedPersons(): number {
+    return this.wcif?.persons.filter(person => person.registration?.status === 'accepted').length ?? 0;
   }
 
   readUrlParams(search = window.location.search): void {
-    const parsed = parseUrlParams(search);
-    if (parsed.competitionId) {
+    const params = new URLSearchParams(search);
+    const competitionId = params.get('competition');
+    if (competitionId) {
       this.pendingNavigation = {
-        competitionId: parsed.competitionId,
-        tabIndex: tabNameToIndex(parsed.tab),
+        competitionId,
+        tabIndex: params.get('tab') === CUSTOMIZE_TAB.name ? CUSTOMIZE_TAB.index : 0,
       };
     }
   }
@@ -169,178 +149,62 @@ export class AppComponent {
   }
 
   updateUrl(competitionId: string, tabIndex = 0): void {
-    const params = new URLSearchParams();
-    params.set('competition', competitionId);
-    const tabName = tabIndexToName(tabIndex);
-    if (tabName) {
-      params.set('tab', tabName);
+    const params = new URLSearchParams({competition: competitionId});
+    if (tabIndex === CUSTOMIZE_TAB.index) {
+      params.set('tab', CUSTOMIZE_TAB.name);
     }
-    history.replaceState(null, '', `${window.location.pathname}?${params.toString()}`);
+    history.replaceState(null, '', `${window.location.pathname}?${params}`);
   }
 
-  clearUrlParams(): void {
-    history.replaceState(null, '', window.location.pathname);
-  }
-
-  handleCompetitionSelected(competitionId: string) {
+  handleCompetitionSelected(competitionId: string): void {
     this.competitionId = competitionId;
+    this.selectedAwardIds.clear();
     this.updateUrl(competitionId, this.selectedTabIndex);
-    this.loadWcif();
+    this.loadCompetition();
   }
 
-  handleRefreshCompetition() {
-    this.state = 'REFRESHING';
-    this.loadWcif();
-  }
-
-  private loadWcif() {
+  loadCompetition(): void {
     this.loading = true;
-    this.apiService.loadCompetitionApiSources(this.competitionId).subscribe({
-      next: (sources) => {
-        this.processCompetitionSources(sources);
-      },
-      error: (error: { error?: { error?: string }; message?: string }) => {
-        this.loading = false;
-        this.error = error?.error?.error || error?.message || 'Failed to load competition data';
-      },
-    });
+    this.error = '';
+    this.apiService.loadCompetition(this.competitionId)
+      .pipe(finalize(() => this.loading = false))
+      .subscribe({
+        next: sources => {
+          this.wcif = sources.wcif;
+          this.awards = buildAwards(sources);
+          this.showTemplateLoadResult(this.templateExtensionService.loadTemplate(sources.wcif), 'Saved template applied.');
+        },
+        error: (error: HttpErrorResponse) => this.error = errorMessage(error, 'Failed to load competition data'),
+      });
   }
 
-  private processCompetitionSources(sources: CompetitionApiSources) {
-    this.loading = false;
-    try {
-      this.wcif = sources.wcif;
-      this.autoLoadTemplate();
-      this.certificateData = buildCompetitionCertificateData(
-        sources,
-        this.printService.countries
-      );
-      this.events = this.certificateData.events;
-
-      if (this.certificateData.apiLoadErrors.length) {
-        console.warn('Some competition data failed to load:', this.certificateData.apiLoadErrors);
-      }
-
-      this.state = 'PRINT';
-      this.recomputeWarnings();
-    } catch (error) {
-      this.loading = false;
-      console.error(error);
-      this.wcif = null;
-      this.certificateData = null;
-      this.competitionId = null;
+  toggleAward(award: Award): void {
+    if (!this.selectedAwardIds.delete(award.id)) {
+      this.selectedAwardIds.add(award.id);
     }
   }
 
-  printCertificatesAsPdf() {
-    if (!this.certificateData) return;
-    this.printService.printCertificatesAsPdf(this.certificateData, this.getSelectedCertificateIds());
-  }
-
-  printCertificatesAsPreview() {
-    if (!this.certificateData) return;
-    this.printService.printCertificatesAsPreview(this.certificateData, this.getSelectedCertificateIds());
-  }
-
-  private getSelectedCertificateIds(): string[] {
-    const eventIds = this.events.filter(e => e.printCertificate).map(e => e.id);
-    const unofficialIds = this.unofficialCertificateRows
-      .filter(row => this.unofficialCertificatePrint[row.id])
-      .map(row => row.id);
-    return [...eventIds, ...unofficialIds];
-  }
-
-  onCountriesFilterChange(): void {
-    if (!this.certificateData) return;
-    this.certificateData = applyCountriesFilter(this.certificateData, this.printService.countries);
-    this.recomputeWarnings();
-  }
-
-  private recomputeWarnings(): void {
-    if (!this.certificateData) {
-      this.eventWarnings = {};
-      this.unofficialWarnings = {};
-      return;
-    }
-
-    const countriesFilter = this.printService.countries;
-    this.eventWarnings = computeEventWarnings(this.certificateData.events, countriesFilter);
-    this.unofficialWarnings = computeUnofficialWarnings(this.certificateData.unofficialPodiums);
-  }
-
-  getWarningIfAny(eventId: string): string {
-    return this.eventWarnings[eventId] ?? 'Not available yet';
-  }
-
-  getUnofficialWarning(unofficialId: string): string {
-    return this.unofficialWarnings[unofficialId] ?? 'Not available yet';
-  }
-
-  toggleUnofficialCertificate(rowId: string, _clickEvent: globalThis.Event): void {
-    this.unofficialCertificatePrint[rowId] = !this.unofficialCertificatePrint[rowId];
-  }
-
-  printDisabled(): boolean {
-    const anyOfficial = this.events.some(e => e.printCertificate);
-    const anyUnofficial = this.unofficialCertificateRows.some(
-      row => this.unofficialCertificatePrint[row.id]
-    );
-    return !anyOfficial && !anyUnofficial;
+  warning(award: Award): string {
+    return awardWarning(award, this.printService.countries);
   }
 
   shouldShowBlankCertificatesNotice(): boolean {
-    if (this.events.some(event =>
-      event.printCertificate && !event.hasPodiumResults
-    )) {
-      return true;
-    }
-    if (!this.certificateData) {
-      return false;
-    }
-    return this.unofficialCertificateRows.some(row =>
-      this.unofficialCertificatePrint[row.id] &&
-      shouldGenerateBlankUnofficialCertificates(row.id, this.certificateData.unofficialPodiums)
-    );
+    return this.selectedAwards.some(award => !awardPodium(award, this.printService.countries).length);
   }
 
-  toggleEventSelection(wcaEvent: EventWithPodium, _clickEvent: globalThis.Event): void {
-    // Toggle the checkbox state
-    wcaEvent.printCertificate = !wcaEvent.printCertificate;
+  printCertificates(preview: boolean): void {
+    if (!this.wcif) return;
+    this.printService.printCertificates(this.wcif, this.selectedAwards, preview);
   }
 
-  version() {
-    return environment.version;
+  formatCompetitionDate({date}: Competition): string {
+    const format = (day: string) => new Date(day).toLocaleDateString('en-US', {month: 'short', day: 'numeric'});
+    return date.from === date.till ? format(date.from) : `${format(date.from)} - ${format(date.till)}`;
   }
 
-  // Helper method to format competition date for display
-  formatCompetitionDate(comp: Competition): string {
-    const startDate = new Date(comp.start_date);
-    const endDate = new Date(comp.end_date);
-    
-    const options: Intl.DateTimeFormatOptions = { 
-      month: 'short', 
-      day: 'numeric' 
-    };
-    
-    if (comp.start_date === comp.end_date) {
-      return startDate.toLocaleDateString('en-US', options);
-    } else {
-      return `${startDate.toLocaleDateString('en-US', options)} - ${endDate.toLocaleDateString('en-US', options)}`;
-    }
-  }
-
-  clearBackground(fileInput: HTMLInputElement) {
+  clearBackground(fileInput: HTMLInputElement): void {
     this.printService.clearBackground();
     fileInput.value = '';
-  }
-
-  get acceptedPersons(): number {
-    if (!this.wcif) return 0;
-    return this.wcif.persons.filter(p => p.registration?.status === 'accepted').length;
-  }
-
-  login(): void {
-    this.authService.login();
   }
 
   logout(): void {
@@ -348,15 +212,12 @@ export class AppComponent {
     this.authService.logout();
     this.competitionId = '';
     this.wcif = null;
-    this.certificateData = null;
-    this.events = [];
-    this.eventWarnings = {};
-    this.unofficialWarnings = {};
+    this.awards = [];
+    this.selectedAwardIds.clear();
     this.error = '';
     this.loading = false;
     this.selectedTabIndex = 0;
-    this.unofficialCertificatePrint = createUnofficialCertificateSelection();
-    this.clearUrlParams();
+    history.replaceState(null, '', window.location.pathname);
   }
 
   private showTemplateMessage(text: string, type: 'success' | 'info' | 'error', ms = 3000): void {
@@ -365,65 +226,48 @@ export class AppComponent {
     this.messageTimeout = setTimeout(() => this.templateMessage = null, ms);
   }
 
-  private autoLoadTemplate(): void {
-    if (!this.wcif) return;
-    const result = this.templateExtensionService.loadTemplate(this.wcif);
+  private showTemplateLoadResult(result: TemplateLoadResult, loadedText: string, notFoundText?: string): void {
     if (result === 'migrated') {
-      this.showTemplateMessage('Saved template was from an older version — layout has been reset to default.', 'info', 5000);
+      this.showTemplateMessage(TEMPLATE_MIGRATED_MESSAGE, 'info', 5000);
     } else if (result === 'loaded') {
-      this.showTemplateMessage('Saved template applied.', 'success');
+      this.showTemplateMessage(loadedText, 'success');
+    } else if (notFoundText) {
+      this.showTemplateMessage(notFoundText, 'info');
     }
   }
 
   loadTemplateFromServer(): void {
-    if (!this.wcif || !this.competitionId) return;
+    const wcif = this.wcif;
+    if (!wcif) return;
     this.reloadingTemplate = true;
     this.templateMessage = null;
-    this.apiService.getWcif(this.competitionId).subscribe({
-      next: (wcif) => {
-        this.reloadingTemplate = false;
-        if (this.wcif) {
-          this.wcif.extensions = wcif.extensions;
-          const result = this.templateExtensionService.loadTemplate(this.wcif);
-          if (result === 'migrated') {
-            this.showTemplateMessage('Saved template was from an older version — layout has been reset to default.', 'info', 5000);
-          } else if (result === 'loaded') {
-            this.showTemplateMessage('Template loaded successfully.', 'success');
-          } else {
-            this.showTemplateMessage('No saved template found for this competition.', 'info');
-          }
-          if (this.certificateData) {
-            this.certificateData = applyCountriesFilter(
-              this.certificateData,
-              this.printService.countries
-            );
-          }
-          this.recomputeWarnings();
-        }
-      },
-      error: (err) => {
-        this.reloadingTemplate = false;
-        this.showTemplateMessage(err?.message || 'Failed to load template from server.', 'error', 5000);
-      }
-    });
+    this.apiService.getWcif(this.competitionId)
+      .pipe(finalize(() => this.reloadingTemplate = false))
+      .subscribe({
+        next: latest => {
+          wcif.extensions = latest.extensions;
+          this.showTemplateLoadResult(
+            this.templateExtensionService.loadTemplate(wcif),
+            'Template loaded successfully.',
+            'No saved template found for this competition.'
+          );
+        },
+        error: (error: HttpErrorResponse) =>
+          this.showTemplateMessage(errorMessage(error, 'Failed to load template from server.'), 'error', 5000),
+      });
   }
 
   saveTemplate(): void {
-    if (!this.wcif || !this.competitionId) return;
+    if (!this.wcif) return;
     if (!confirm('Save the current template to this competition on WCA?')) return;
     this.savingTemplate = true;
     this.templateMessage = null;
 
-    this.templateExtensionService.saveTemplate(this.competitionId, this.wcif).subscribe({
-      next: () => {
-        this.savingTemplate = false;
-        this.showTemplateMessage('Template saved successfully.', 'success');
-      },
-      error: (err: { message?: string }) => {
-        this.savingTemplate = false;
-        this.showTemplateMessage(err?.message || 'Failed to save template', 'error');
-      }
-    });
+    this.templateExtensionService.saveTemplate(this.competitionId, this.wcif)
+      .pipe(finalize(() => this.savingTemplate = false))
+      .subscribe({
+        next: () => this.showTemplateMessage('Template saved successfully.', 'success'),
+        error: (error: HttpErrorResponse) => this.showTemplateMessage(errorMessage(error, 'Failed to save template'), 'error'),
+      });
   }
-
 }

@@ -1,5 +1,4 @@
 <div class="editor-container">
-  <!-- Preview Area -->
   <div class="preview-wrapper">
     <div class="preview-page"
          [style.width.px]="700"
@@ -8,7 +7,6 @@
          (mousedown)="onMouseDown($event)"
          data-cy="preview-area">
 
-      <!-- Background image layer (stationary) -->
       @if (backgroundImage) {
         <img class="preview-background"
              [src]="backgroundImage"
@@ -16,13 +14,11 @@
              data-cy="preview-background">
       }
 
-      <!-- Text canvas layer (rendered by pdfMake + PDF.js, offset via CSS translate) -->
       <canvas #previewCanvas
               class="preview-canvas"
               [style.transform]="canvasTranslate"
               data-cy="preview-canvas"></canvas>
 
-      <!-- Loading overlay (first load only) -->
       @if (loading && !hasRendered) {
         <div class="preview-loading" data-cy="preview-loading">
           Generating preview...
@@ -36,9 +32,7 @@
       }
     </div>
 
-    <!-- Controls -->
     <div class="slider-controls" data-cy="slider-controls">
-      <!-- Lock toggles -->
       <div class="lock-row">
         <label class="lock-toggle">
           <input type="checkbox" [(ngModel)]="lockX" data-cy="lock-x">

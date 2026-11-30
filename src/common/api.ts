@@ -1,241 +1,111 @@
-import {Injectable, InjectionToken, inject} from '@angular/core';
-import {HttpClient} from '@angular/common/http';
-import {Observable, defer, forkJoin, of, throwError} from 'rxjs';
-import {map, catchError, switchMap} from 'rxjs/operators';
+import {Injectable, inject} from '@angular/core';
+import {HttpClient, HttpErrorResponse} from '@angular/common/http';
+import {Observable, catchError, forkJoin, map, of, switchMap} from 'rxjs';
 import {environment} from '../environments/environment';
-import {AuthService} from './auth';
-import {
-  Competition,
-  RawCompetition,
-  CompetitionsApiResponse,
-  WCIF,
-  WcaApiLoadOutcome,
-} from './types';
-import {configureWcaClient, client, getWcaAuthHeaders} from './wca-client';
-import {
-  competitionPodiums,
-  liveRoundResults,
-  personCompetitions,
-  resultsByCompetition,
-  type LiveRound,
-  type PersonCompetition,
-  type Result as WcaApiResult,
-} from '../wca-api/openapiClient';
-import {getCertificateRoundIds, type CompetitionApiSources} from './competition-certificate-data';
+import type {Competitions, LiveRound, V1CompetitionInfo, V1CompetitionRound} from '../wca-api';
+import {getAwardRoundIds} from './awards';
+import {CompetitionSources} from './results';
+import {Competition, WCIF} from './types';
 
-interface WcaClientResponse<T> {
-  data?: T;
-  error?: unknown;
-  response?: Response;
+export const WCA_API = `${environment.wcaUrl}/api`;
+const COMPETITION_LISTS = 'https://raw.githubusercontent.com/speedcubing-ireland/wca-analysis/api/competitions';
+const NORTHERN_IRELAND_COUNTIES = [
+  'County Antrim',
+  'County Armagh',
+  'County Down',
+  'County Fermanagh',
+  'County Londonderry',
+  'County Tyrone',
+];
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function forkJoinAll<T>(requests: Observable<T>[]): Observable<T[]> {
+  return requests.length ? forkJoin(requests) : of([]);
 }
-
-export interface WcaResultsClient {
-  getLiveRound(competitionId: string, roundId: string): Promise<WcaClientResponse<LiveRound>>;
-  getCompetitionPodiums(competitionId: string): Promise<WcaClientResponse<WcaApiResult[]>>;
-  getCompetitionResults(competitionId: string): Promise<WcaClientResponse<WcaApiResult[]>>;
-  getPersonCompetitions(wcaId: string): Promise<WcaClientResponse<PersonCompetition[]>>;
-}
-
-export const WCA_RESULTS_CLIENT = new InjectionToken<WcaResultsClient>('WCA_RESULTS_CLIENT', {
-  providedIn: 'root',
-  factory: () => ({
-    getLiveRound: (competitionId, roundId) => liveRoundResults({client, path: {competitionId, roundId}}),
-    getCompetitionPodiums: competitionId => competitionPodiums({client, path: {competitionId}}),
-    getCompetitionResults: competitionId => resultsByCompetition({client, path: {competitionId}}),
-    getPersonCompetitions: wcaId => personCompetitions({client, path: {wcaId}}),
-  }),
-});
 
 @Injectable({
   providedIn: 'root'
 })
 export class ApiService {
+  private http = inject(HttpClient);
 
-  private httpClient = inject(HttpClient);
-  private authService = inject(AuthService);
-  private wcaResultsClient = inject(WCA_RESULTS_CLIENT);
-
-  private ONE_YEAR = 365;
-  private EIGHT_WEEKS = 56;
-  private UNOFFICIAL_API_BASE = 'https://raw.githubusercontent.com/speedcubing-ireland/wca-analysis/api';
-  private NORTHERN_IRELAND_COUNTIES = [
-    'County Antrim',
-    'County Armagh',
-    'County Down',
-    'County Fermanagh',
-    'County Londonderry',
-    'County Tyrone'
-  ];
-
-  constructor() {
-    configureWcaClient(() => this.authService.getValidAccessToken());
-  }
-
-  private isNorthernIreland(city: string): boolean {
-    return this.NORTHERN_IRELAND_COUNTIES.some(county => city.includes(county));
-  }
-
-  private mapToCompetitionFormat(data: RawCompetition): Competition {
-    return {
-      id: data.id,
-      name: data.name,
-      start_date: data.date.from,
-      end_date: data.date.till,
-      city: data.city,
-      country: data.country
-    };
-  }
-
-  private callWcaApi<T>(
-    call: () => Promise<WcaClientResponse<T>>,
-    endpointName: string,
-    emptyValue: T
-  ): Observable<WcaApiLoadOutcome<T>> {
-    return defer(call).pipe(
-      map(result => {
-        if (result.data !== undefined) {
-          return {data: result.data, outcome: 'ok' as const};
-        }
-        if (result.response?.status === 404) {
-          return {data: emptyValue, outcome: 'not_found' as const};
-        }
-        console.error(`WCA API ${endpointName} failed`, result.error);
-        return {data: emptyValue, outcome: 'error' as const};
-      }),
-      catchError((error: {status?: number}) => {
-        if (error?.status === 404) {
-          return of({data: emptyValue, outcome: 'not_found' as const});
-        }
-        console.error(`WCA API ${endpointName} failed`, error);
-        return of({data: emptyValue, outcome: 'error' as const});
-      })
+  getIrishCompetitions(): Observable<Competition[]> {
+    const window = (environment.testMode ? 365 : 56) * DAY_MS;
+    const now = Date.now();
+    return forkJoin([this.getCompetitionList('IE'), this.getCompetitionList('GB')]).pipe(
+      map(([irish, uk]) => [
+        ...irish,
+        ...uk.filter(competition => NORTHERN_IRELAND_COUNTIES.some(county => competition.city.includes(county))),
+      ].filter(competition =>
+        new Date(competition.date.till).getTime() >= now - window
+        && new Date(competition.date.from).getTime() <= now + window
+      ))
     );
   }
 
-  getIrishCompetitions(): Observable<Competition[]> {
-    const irishUrl = `${this.UNOFFICIAL_API_BASE}/competitions/IE.json`;
-    const ukUrl = `${this.UNOFFICIAL_API_BASE}/competitions/GB.json`;
-
-    return forkJoin({
-      irish: this.httpClient.get<CompetitionsApiResponse>(irishUrl).pipe(
-        catchError(() => of<CompetitionsApiResponse>({items: []}))
-      ),
-      uk: this.httpClient.get<CompetitionsApiResponse>(ukUrl).pipe(
-        catchError(() => of<CompetitionsApiResponse>({items: []}))
-      )
-    }).pipe(
-      map(({irish, uk}) => {
-        const irishComps = (irish.items || []).map((comp) => this.mapToCompetitionFormat(comp));
-        const niComps = (uk.items || [])
-          .filter((comp) => this.isNorthernIreland(comp.city))
-          .map((comp) => this.mapToCompetitionFormat(comp));
-
-        const allComps = [...irishComps, ...niComps];
-
-        const startDate = new Date();
-        startDate.setDate(startDate.getDate() - (environment.testMode ? this.ONE_YEAR : this.EIGHT_WEEKS));
-        const endDate = new Date();
-        endDate.setDate(endDate.getDate() + (environment.testMode ? this.ONE_YEAR : this.EIGHT_WEEKS));
-
-        return allComps.filter((comp) => {
-          const compEndDate = new Date(comp.end_date);
-          return compEndDate >= startDate && new Date(comp.start_date) <= endDate;
-        }).sort((a, b) => {
-          return new Date(b.end_date).getTime() - new Date(a.end_date).getTime();
-        });
-      })
+  private getCompetitionList(country: string): Observable<Competition[]> {
+    return this.http.get<{items?: Competition[]}>(`${COMPETITION_LISTS}/${country}.json`).pipe(
+      map(response => response.items ?? []),
+      catchError(() => of([]))
     );
   }
 
   getWcif(competitionId: string): Observable<WCIF> {
-    const token = this.authService.getValidAccessToken();
-    if (!token) {
-      return throwError(() => new Error('Not authenticated'));
-    }
-    // WCIF v2 is needed for `linkedRounds`, the only reliable way to identify Dual Rounds.
-    return this.httpClient.get<WCIF>(
-      `${environment.wcaUrl}/api/v0/competitions/${competitionId}/wcif/version/2`,
-      {headers: getWcaAuthHeaders(token)}
+    // Only v2 has `linkedRounds`, which identify Dual Rounds.
+    return this.http.get<WCIF>(`${WCA_API}/v0/competitions/${competitionId}/wcif/version/2`);
+  }
+
+  loadCompetition(competitionId: string): Observable<CompetitionSources> {
+    return forkJoin({
+      wcif: this.getWcif(competitionId),
+      competition: this.getOptional<V1CompetitionInfo>(`/v1/competitions/${competitionId}`),
+    }).pipe(
+      switchMap(({wcif, competition}) => {
+        const posted = competition?.status === 'results_posted';
+        // WCA IDs are only assigned after a competition, so no newcomer has one yet.
+        const running = competition?.status === 'announced';
+        return forkJoin({
+          postedRounds: posted ? this.getPostedRounds(competitionId) : of([]),
+          liveRounds: posted ? of([]) : this.getLiveRounds(competitionId, getAwardRoundIds(wcif)),
+          assignedNewcomerWcaIds: running ? of([]) : this.getAssignedNewcomerWcaIds(wcif),
+        }).pipe(map(results => ({wcif, competition, ...results})));
+      })
     );
   }
 
-  loadCompetitionApiSources(competitionId: string): Observable<CompetitionApiSources> {
-    return this.getWcif(competitionId).pipe(
-      switchMap(wcif => forkJoin({
-        wcif: of(wcif),
-        liveRounds: this.getLiveRounds(competitionId, getCertificateRoundIds(wcif)),
-        publishedPodiums: this.getCompetitionPodiums(competitionId),
-        competitionResults: this.getCompetitionResults(competitionId),
-        assignedNewcomerWcaIds: this.getAssignedNewcomerWcaIds(wcif),
-      }))
-    );
+  private getPostedRounds(competitionId: string): Observable<V1CompetitionRound[]> {
+    return this.getOptional<V1CompetitionRound[]>(`/v1/competitions/${competitionId}/results`)
+      .pipe(map(rounds => rounds ?? []));
   }
 
-  private getAssignedNewcomerWcaIds(wcif: WCIF): Observable<WcaApiLoadOutcome<string[]>> {
-    const startDate = (wcif.schedule as {startDate?: unknown})?.startDate;
-    if (typeof startDate !== 'string') {
-      return of({data: [], outcome: 'error'});
-    }
+  private getLiveRounds(competitionId: string, roundIds: string[]): Observable<LiveRound[]> {
+    return forkJoinAll(roundIds.map(roundId =>
+      this.getOptional<LiveRound>(`/v1/competitions/${competitionId}/live/rounds/${roundId}`)
+    )).pipe(map(rounds => rounds.filter((round): round is LiveRound => round !== null)));
+  }
 
-    const competitionYear = startDate.slice(0, 4);
+  /** WCA IDs first assigned at this competition, or null if any could not be checked. */
+  private getAssignedNewcomerWcaIds(wcif: WCIF): Observable<string[] | null> {
+    const year = wcif.schedule?.startDate?.slice(0, 4);
+    if (!year) return of(null);
+
     const candidates = wcif.persons
-      .filter(person =>
-        person.wcaId?.startsWith(competitionYear)
-        && person.registration?.eventIds.includes('333')
-      )
+      .filter(person => person.wcaId?.startsWith(year) && person.registration?.eventIds.includes('333'))
       .map(person => person.wcaId!);
-    if (!candidates.length) {
-      return of({data: [], outcome: 'ok'});
-    }
-
-    return forkJoin(candidates.map(wcaId => this.callWcaApi(
-      () => this.wcaResultsClient.getPersonCompetitions(wcaId),
-      `competitions for ${wcaId}`,
-      [] as PersonCompetition[]
-    ))).pipe(
-      map(outcomes => ({
-        data: candidates.filter((wcaId, index) =>
-          outcomes[index].outcome === 'ok'
-          && outcomes[index].data.length > 0
-          && outcomes[index].data.every(competition => competition.id === wcif.id)
-        ),
-        outcome: outcomes.every(outcome => outcome.outcome === 'ok') ? 'ok' as const : 'error' as const,
-      }))
-    );
+    return forkJoinAll(candidates.map(wcaId =>
+      this.getOptional<Competitions>(`/v0/persons/${wcaId}/competitions`)
+    )).pipe(map(competitionLists => competitionLists.every(list => list !== null)
+      ? candidates.filter((_, index) =>
+        competitionLists[index]!.length > 0 && competitionLists[index]!.every(({id}) => id === wcif.id))
+      : null));
   }
 
-  /** Integrated live results; competitions that didn't use them return rounds without results. */
-  getLiveRounds(competitionId: string, roundIds: string[]): Observable<WcaApiLoadOutcome<LiveRound[]>> {
-    if (!roundIds.length) {
-      return of({data: [], outcome: 'ok'});
-    }
-
-    return forkJoin(roundIds.map(roundId => this.callWcaApi(
-      () => this.wcaResultsClient.getLiveRound(competitionId, roundId),
-      `live results for ${competitionId} ${roundId}`,
-      null as LiveRound | null
-    ))).pipe(
-      map(outcomes => ({
-        data: outcomes.flatMap(outcome => outcome.data ? [outcome.data] : []),
-        outcome: outcomes.some(outcome => outcome.outcome === 'error') ? 'error' as const : 'ok' as const,
-      }))
+  private getOptional<T>(path: string): Observable<T | null> {
+    return this.http.get<T>(`${WCA_API}${path}`).pipe(
+      catchError((error: HttpErrorResponse) => {
+        if (error.status !== 404) console.error(`WCA API ${path} failed`, error);
+        return of(null);
+      })
     );
   }
-
-  getCompetitionPodiums(competitionId: string): Observable<WcaApiLoadOutcome<WcaApiResult[]>> {
-    return this.callWcaApi(
-      () => this.wcaResultsClient.getCompetitionPodiums(competitionId),
-      `podiums for ${competitionId}`,
-      []
-    );
-  }
-
-  getCompetitionResults(competitionId: string): Observable<WcaApiLoadOutcome<WcaApiResult[]>> {
-    return this.callWcaApi(
-      () => this.wcaResultsClient.getCompetitionResults(competitionId),
-      `results for ${competitionId}`,
-      []
-    );
-  }
-
 }

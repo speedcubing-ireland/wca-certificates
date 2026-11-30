@@ -1,397 +1,193 @@
 import {TestBed} from '@angular/core/testing';
 import {HttpTestingController, provideHttpClientTesting} from '@angular/common/http/testing';
-import {provideHttpClient} from '@angular/common/http';
-import {ApiService, WCA_RESULTS_CLIENT, WcaResultsClient} from './api';
+import {provideHttpClient, withInterceptors} from '@angular/common/http';
+import {ApiService, WCA_API} from './api';
 import {AuthService} from './auth';
-import {signal} from '@angular/core';
-import {environment} from '../environments/environment';
-import {WCIF} from './types';
-import type {LiveRound} from '../wca-api/openapiClient';
+import {wcaAuthInterceptor} from './wca-auth.interceptor';
+import {CompetitionSources} from './results';
+import {Competition, WCIF} from './types';
+import {makeCompetitionInfo, makeEvent, makeLiveRound, makePostedRound, makeWcif} from '../testing/fixtures';
+import type {V1CompetitionInfo} from '../wca-api';
+
+const LISTS = 'https://raw.githubusercontent.com/speedcubing-ireland/wca-analysis/api/competitions';
+const WCIF_URL = `${WCA_API}/v0/competitions/TestComp2024/wcif/version/2`;
 
 describe('ApiService', () => {
   let service: ApiService;
   let httpMock: HttpTestingController;
-  let mockAccessToken: ReturnType<typeof signal<string | null>>;
-  let mockWcaResultsClient: jasmine.SpyObj<WcaResultsClient>;
-
-  const API_BASE = 'https://raw.githubusercontent.com/speedcubing-ireland/wca-analysis/api';
-  const WCA_BASE = environment.wcaUrl;
+  let token: string | null;
+  let logout: jasmine.Spy;
 
   beforeEach(() => {
-    mockAccessToken = signal<string | null>('test-token');
-    mockWcaResultsClient = jasmine.createSpyObj<WcaResultsClient>('WcaResultsClient', [
-      'getLiveRound',
-      'getCompetitionPodiums',
-      'getCompetitionResults',
-      'getPersonCompetitions',
-    ]);
-
+    token = 'test-token';
+    logout = jasmine.createSpy('logout');
     TestBed.configureTestingModule({
       providers: [
-        provideHttpClient(),
+        provideHttpClient(withInterceptors([wcaAuthInterceptor])),
         provideHttpClientTesting(),
-        ApiService,
-        {provide: WCA_RESULTS_CLIENT, useValue: mockWcaResultsClient},
-        {provide: AuthService, useValue: {getValidAccessToken: () => mockAccessToken()}}
-      ]
+        {provide: AuthService, useValue: {getValidAccessToken: () => token, logout}},
+      ],
     });
-
     service = TestBed.inject(ApiService);
     httpMock = TestBed.inject(HttpTestingController);
   });
 
-  afterEach(() => {
-    httpMock.verify();
-  });
-
-  describe('isNorthernIreland (via getIrishCompetitions)', () => {
-    function flushWithUkComps(cities: string[]) {
-      const ieReq = httpMock.expectOne(`${API_BASE}/competitions/IE.json`);
-      ieReq.flush({items: []});
-
-      const ukReq = httpMock.expectOne(`${API_BASE}/competitions/GB.json`);
-      const today = new Date();
-      const items = cities.map((city, i) => ({
-        id: `UKComp${i}`,
-        name: `UK Comp ${i}`,
-        date: {
-          from: today.toISOString().split('T')[0],
-          till: today.toISOString().split('T')[0]
-        },
-        city,
-        country: 'United Kingdom'
-      }));
-      ukReq.flush({items});
-    }
-
-    it('should include competitions from Northern Ireland counties', (done) => {
-      service.getIrishCompetitions().subscribe(comps => {
-        expect(comps.length).toBe(6);
-        expect(comps.map(c => c.city)).toContain('Belfast, County Antrim');
-        expect(comps.map(c => c.city)).toContain('Newry, County Down');
-        expect(comps.map(c => c.city)).toContain('Enniskillen, County Fermanagh');
-        expect(comps.map(c => c.city)).toContain('Derry, County Londonderry');
-        expect(comps.map(c => c.city)).toContain('Omagh, County Tyrone');
-        expect(comps.map(c => c.city)).toContain('Armagh, County Armagh');
-        done();
-      });
-
-      flushWithUkComps([
-        'Belfast, County Antrim',
-        'Newry, County Down',
-        'Enniskillen, County Fermanagh',
-        'Derry, County Londonderry',
-        'Omagh, County Tyrone',
-        'Armagh, County Armagh'
-      ]);
-    });
-
-    it('should exclude competitions from non-NI UK cities', (done) => {
-      service.getIrishCompetitions().subscribe(comps => {
-        expect(comps.length).toBe(0);
-        done();
-      });
-
-      flushWithUkComps([
-        'London, England',
-        'Edinburgh, Scotland',
-        'Cardiff, Wales',
-        'Manchester, Greater Manchester'
-      ]);
-    });
-
-    it('should include NI and exclude non-NI in the same response', (done) => {
-      service.getIrishCompetitions().subscribe(comps => {
-        expect(comps.length).toBe(1);
-        expect(comps[0].city).toBe('Belfast, County Antrim');
-        done();
-      });
-
-      flushWithUkComps([
-        'Belfast, County Antrim',
-        'London, England'
-      ]);
-    });
-  });
+  afterEach(() => httpMock.verify());
 
   describe('getIrishCompetitions', () => {
-    function flushWithDates(competitions: {id: string; from: string; till: string}[]) {
-      const ieReq = httpMock.expectOne(`${API_BASE}/competitions/IE.json`);
-      const items = competitions.map(c => ({
-        id: c.id,
-        name: c.id,
-        date: {from: c.from, till: c.till},
-        city: 'Dublin',
-        country: 'Ireland'
-      }));
-      ieReq.flush({items});
+    const day = (offset: number) => new Date(Date.now() + offset * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const competition = (id: string, city: string, offset = 0): Competition =>
+      ({id, name: id, city, country: '', date: {from: day(offset), till: day(offset)}});
 
-      const ukReq = httpMock.expectOne(`${API_BASE}/competitions/GB.json`);
-      ukReq.flush({items: []});
+    function load(irish: unknown, uk: unknown): Promise<string[]> {
+      const ids = new Promise<string[]>(resolve =>
+        service.getIrishCompetitions().subscribe(competitions => resolve(competitions.map(({id}) => id))));
+      for (const [country, body] of [['IE', irish], ['GB', uk]]) {
+        const request = httpMock.expectOne(`${LISTS}/${country}.json`);
+        if (body === null) {
+          request.flush('', {status: 500, statusText: 'Server Error'});
+        } else {
+          request.flush(body);
+        }
+      }
+      return ids;
     }
 
-    it('should combine Irish and NI competitions', (done) => {
-      const today = new Date().toISOString().split('T')[0];
-
-      service.getIrishCompetitions().subscribe(comps => {
-        expect(comps.length).toBe(2);
-        const ids = comps.map(c => c.id);
-        expect(ids).toContain('IrishComp');
-        expect(ids).toContain('NIComp');
-        done();
-      });
-
-      const ieReq = httpMock.expectOne(`${API_BASE}/competitions/IE.json`);
-      ieReq.flush({items: [{
-        id: 'IrishComp', name: 'Irish Comp',
-        date: {from: today, till: today},
-        city: 'Dublin', country: 'Ireland'
-      }]});
-
-      const ukReq = httpMock.expectOne(`${API_BASE}/competitions/GB.json`);
-      ukReq.flush({items: [{
-        id: 'NIComp', name: 'NI Comp',
-        date: {from: today, till: today},
-        city: 'Belfast, County Antrim', country: 'United Kingdom'
-      }]});
+    it('should combine Irish and Northern Irish competitions', async () => {
+      const ids = await load(
+        {items: [competition('Dublin', 'Dublin')]},
+        {items: [competition('Belfast', 'Belfast, County Antrim'), competition('London', 'London')]}
+      );
+      expect(ids).toEqual(['Dublin', 'Belfast']);
     });
 
-    it('should filter out competitions outside the date range', (done) => {
-      // testMode is true, so range is 1 year
-      const today = new Date();
-      const twoYearsAgo = new Date(today);
-      twoYearsAgo.setDate(today.getDate() - 800);
-      const twoYearsFromNow = new Date(today);
-      twoYearsFromNow.setDate(today.getDate() + 800);
-
-      service.getIrishCompetitions().subscribe(comps => {
-        expect(comps.length).toBe(1);
-        expect(comps[0].id).toBe('Current');
-        done();
-      });
-
-      flushWithDates([
-        {id: 'TooOld', from: twoYearsAgo.toISOString().split('T')[0], till: twoYearsAgo.toISOString().split('T')[0]},
-        {id: 'Current', from: today.toISOString().split('T')[0], till: today.toISOString().split('T')[0]},
-        {id: 'TooFar', from: twoYearsFromNow.toISOString().split('T')[0], till: twoYearsFromNow.toISOString().split('T')[0]}
-      ]);
+    it('should leave out competitions far from today', async () => {
+      const ids = await load({items: [competition('Old', '', -800), competition('Now', ''), competition('Far', '', 800)]}, {items: []});
+      expect(ids).toEqual(['Now']);
     });
 
-    it('should sort competitions by end_date descending (most recent first)', (done) => {
-      const today = new Date();
-      const yesterday = new Date(today);
-      yesterday.setDate(today.getDate() - 1);
-      const tomorrow = new Date(today);
-      tomorrow.setDate(today.getDate() + 1);
-
-      service.getIrishCompetitions().subscribe(comps => {
-        expect(comps.length).toBe(3);
-        expect(comps[0].id).toBe('Tomorrow');
-        expect(comps[1].id).toBe('Today');
-        expect(comps[2].id).toBe('Yesterday');
-        done();
-      });
-
-      flushWithDates([
-        {id: 'Yesterday', from: yesterday.toISOString().split('T')[0], till: yesterday.toISOString().split('T')[0]},
-        {id: 'Today', from: today.toISOString().split('T')[0], till: today.toISOString().split('T')[0]},
-        {id: 'Tomorrow', from: tomorrow.toISOString().split('T')[0], till: tomorrow.toISOString().split('T')[0]}
-      ]);
-    });
-
-    it('should map raw competition format to Competition interface', (done) => {
-      const today = new Date().toISOString().split('T')[0];
-
-      service.getIrishCompetitions().subscribe(comps => {
-        expect(comps.length).toBe(1);
-        expect(comps[0]).toEqual({
-          id: 'TestComp2024',
-          name: 'Test Competition 2024',
-          start_date: today,
-          end_date: today,
-          city: 'Dublin',
-          country: 'Ireland'
-        });
-        done();
-      });
-
-      // Flush directly with a proper name instead of using flushWithDates helper
-      const ieReq = httpMock.expectOne(`${API_BASE}/competitions/IE.json`);
-      ieReq.flush({items: [{
-        id: 'TestComp2024',
-        name: 'Test Competition 2024',
-        date: {from: today, till: today},
-        city: 'Dublin',
-        country: 'Ireland'
-      }]});
-      const ukReq = httpMock.expectOne(`${API_BASE}/competitions/GB.json`);
-      ukReq.flush({items: []});
-    });
-
-    it('should handle API errors gracefully', (done) => {
-      service.getIrishCompetitions().subscribe(comps => {
-        // Should return empty array when both APIs fail
-        expect(comps).toEqual([]);
-        done();
-      });
-
-      const ieReq = httpMock.expectOne(`${API_BASE}/competitions/IE.json`);
-      ieReq.error(new ProgressEvent('error'));
-
-      const ukReq = httpMock.expectOne(`${API_BASE}/competitions/GB.json`);
-      ukReq.error(new ProgressEvent('error'));
-    });
-
-    it('should handle empty items array', (done) => {
-      service.getIrishCompetitions().subscribe(comps => {
-        expect(comps).toEqual([]);
-        done();
-      });
-
-      const ieReq = httpMock.expectOne(`${API_BASE}/competitions/IE.json`);
-      ieReq.flush({items: []});
-
-      const ukReq = httpMock.expectOne(`${API_BASE}/competitions/GB.json`);
-      ukReq.flush({items: []});
+    it('should treat a list that fails to load as empty', async () => {
+      expect(await load(null, {})).toEqual([]);
     });
   });
 
-  describe('getWcif', () => {
-    const mockWcif: WCIF = {
+  describe('authentication', () => {
+    it('should authenticate WCA requests', () => {
+      service.getWcif('TestComp2024').subscribe();
+      const request = httpMock.expectOne(WCIF_URL);
+      expect(request.request.headers.get('Authorization')).toBe('Bearer test-token');
+      request.flush(makeWcif());
+    });
+
+    it('should send requests without a token when logged out', () => {
+      token = null;
+      service.getWcif('TestComp2024').subscribe();
+      const request = httpMock.expectOne(WCIF_URL);
+      expect(request.request.headers.has('Authorization')).toBeFalse();
+      request.flush(makeWcif());
+    });
+
+    it('should log out when the WCA rejects the token', () => {
+      service.getWcif('TestComp2024').subscribe({error: () => undefined});
+      httpMock.expectOne(WCIF_URL)
+        .flush('', {status: 401, statusText: 'Unauthorized'});
+      expect(logout).toHaveBeenCalled();
+    });
+  });
+
+  describe('loadCompetition', () => {
+    const competitionUrl = `${WCA_API}/v1/competitions/TestComp2024`;
+    const wcif: WCIF = {
+      ...makeWcif([
+        makeEvent('333', [{id: '333-r1'}, {id: '333-r2'}]),
+        makeEvent('222', [
+          {id: '222-r1', linkedRounds: ['222-r1', '222-r2']},
+          {id: '222-r2', linkedRounds: ['222-r1', '222-r2']},
+        ]),
+      ]),
       id: 'TestComp2024',
-      name: 'Test Competition 2024',
-      shortName: 'Test 2024',
-      events: [],
-      persons: [],
-      schedule: {},
-      competitorLimit: null,
-      extensions: []
+      persons: [{
+        name: 'Maybe New',
+        registrantId: 1,
+        wcaId: '2024MAYB01',
+        countryIso2: 'IE',
+        roles: [],
+        registration: {status: 'accepted', eventIds: ['333']},
+      }] as WCIF['persons'],
     };
 
-    it('should fetch WCIF with Authorization header', (done) => {
-      service.getWcif('TestComp2024').subscribe(wcif => {
-        expect(wcif).toEqual(mockWcif);
-        done();
-      });
+    let sources: CompetitionSources | undefined;
 
-      const req = httpMock.expectOne(`${WCA_BASE}/api/v0/competitions/TestComp2024/wcif/version/2`);
-      expect(req.request.method).toBe('GET');
-      expect(req.request.headers.get('Authorization')).toBe('Bearer test-token');
-      expect(req.request.headers.get('Content-Type')).toBe('application/json');
-      req.flush(mockWcif);
-    });
-
-    it('should emit an error when not authenticated', (done) => {
-      mockAccessToken.set(null);
-      service.getWcif('TestComp2024').subscribe({
-        next: () => fail('Expected authentication error'),
-        error: error => {
-          expect(error.message).toBe('Not authenticated');
-          done();
-        },
-      });
-    });
-  });
-
-  describe('WCA OpenAPI endpoints', () => {
-    function makeLiveRound(id: string): LiveRound {
-      return {
-        id,
-        format: 'a',
-        scrambleSetCount: 1,
-        scrambleSets: [],
-        extensions: [],
-        results: [],
-        competitors: [],
-        round_id: 1,
-        state_hash: '',
-      };
+    function load(competition: V1CompetitionInfo | 'error', responses: Record<string, unknown> = {}): void {
+      sources = undefined;
+      service.loadCompetition('TestComp2024').subscribe(loaded => sources = loaded);
+      httpMock.expectOne(WCIF_URL).flush(wcif);
+      const info = httpMock.expectOne(competitionUrl);
+      if (competition === 'error') {
+        info.flush('', {status: 500, statusText: 'Server Error'});
+      } else {
+        info.flush(competition);
+      }
+      for (const request of httpMock.match(() => true)) {
+        const path = request.request.url.slice(WCA_API.length);
+        if (path in responses) {
+          request.flush(responses[path]);
+        } else {
+          request.flush('', {status: 404, statusText: 'Not Found'});
+        }
+      }
     }
 
-    it('should load the live results of each requested round', (done) => {
-      mockWcaResultsClient.getLiveRound.and.callFake((_competitionId, roundId) =>
-        Promise.resolve({data: makeLiveRound(roundId)}));
+    const personCompetitions = {'/v0/persons/2024MAYB01/competitions': [{id: 'TestComp2024'}]};
 
-      service.getLiveRounds('TestComp2024', ['333-r1', '333-r2']).subscribe(result => {
-        expect(mockWcaResultsClient.getLiveRound).toHaveBeenCalledWith('TestComp2024', '333-r1');
-        expect(mockWcaResultsClient.getLiveRound).toHaveBeenCalledWith('TestComp2024', '333-r2');
-        expect(result.data.map(round => round.id)).toEqual(['333-r1', '333-r2']);
-        expect(result.outcome).toBe('ok');
-        done();
+    it('should only load posted results once they are posted', () => {
+      load(makeCompetitionInfo('results_posted'), {
+        '/v1/competitions/TestComp2024/results': [makePostedRound('333-r2', [])],
+        ...personCompetitions,
       });
+
+      expect(sources?.postedRounds.map(round => round.wcif_id)).toEqual(['333-r2']);
+      expect(sources?.liveRounds).toEqual([]);
+      expect(sources?.assignedNewcomerWcaIds).toEqual(['2024MAYB01']);
     });
 
-    it('should skip missing live rounds without failing', (done) => {
-      mockWcaResultsClient.getLiveRound.and.callFake((_competitionId, roundId) => Promise.resolve(
-        roundId === '333-r1'
-          ? {data: makeLiveRound(roundId)}
-          : {error: {message: 'Not found'}, response: new Response(null, {status: 404})}
-      ));
+    it('should load the live results of the award rounds while the competition is running', () => {
+      const liveRounds = Object.fromEntries(['333-r2', '222-r1', '222-r2', '333-r1'].map(id =>
+        [`/v1/competitions/TestComp2024/live/rounds/${id}`, makeLiveRound(id, [])]));
+      load(makeCompetitionInfo('announced'), liveRounds);
 
-      service.getLiveRounds('TestComp2024', ['333-r1', '222-r1']).subscribe(result => {
-        expect(result.data.map(round => round.id)).toEqual(['333-r1']);
-        expect(result.outcome).toBe('ok');
-        done();
-      });
+      expect(sources?.liveRounds.map(round => round.id)).toEqual(['333-r2', '222-r1', '222-r2', '333-r1']);
+      expect(sources?.postedRounds).toEqual([]);
+      expect(sources?.assignedNewcomerWcaIds).toEqual([]);
     });
 
-    it('should return error outcome when a live round request fails', (done) => {
+    it('should skip live rounds that are missing', () => {
+      load(makeCompetitionInfo('announced'), {
+        '/v1/competitions/TestComp2024/live/rounds/333-r1': makeLiveRound('333-r1', []),
+      });
+      expect(sources?.liveRounds.map(round => round.id)).toEqual(['333-r1']);
+    });
+
+    it('should load live results and check newcomer WCA IDs when the status is unknown', () => {
       spyOn(console, 'error');
-      mockWcaResultsClient.getLiveRound.and.resolveTo({
-        error: {message: 'Server error'},
-        response: new Response(null, {status: 500}),
-      });
+      load('error', personCompetitions);
 
-      service.getLiveRounds('TestComp2024', ['333-r1']).subscribe(result => {
-        expect(result.data).toEqual([]);
-        expect(result.outcome).toBe('error');
-        expect(console.error).toHaveBeenCalled();
-        done();
-      });
+      expect(sources?.competition).toBeNull();
+      expect(sources?.postedRounds).toEqual([]);
+      expect(sources?.assignedNewcomerWcaIds).toEqual(['2024MAYB01']);
+      expect(console.error).toHaveBeenCalled();
     });
 
-    it('should not request live results when no rounds are needed', (done) => {
-      service.getLiveRounds('TestComp2024', []).subscribe(result => {
-        expect(result).toEqual({data: [], outcome: 'ok'});
-        expect(mockWcaResultsClient.getLiveRound).not.toHaveBeenCalled();
-        done();
+    it('should not count WCA IDs of people who competed elsewhere', () => {
+      load(makeCompetitionInfo('results_pending'), {
+        '/v0/persons/2024MAYB01/competitions': [{id: 'Earlier2024'}, {id: 'TestComp2024'}],
       });
+      expect(sources?.assignedNewcomerWcaIds).toEqual([]);
     });
 
-    it('should return not_found outcome for 404 without logging an error', (done) => {
-      spyOn(console, 'error');
-      mockWcaResultsClient.getCompetitionPodiums.and.resolveTo({
-        error: {message: 'Not found'},
-        response: new Response(null, {status: 404}),
-      });
-
-      service.getCompetitionPodiums('TestComp2024').subscribe(result => {
-        expect(result.data).toEqual([]);
-        expect(result.outcome).toBe('not_found');
-        expect(console.error).not.toHaveBeenCalled();
-        done();
-      });
-    });
-
-    it('should recognize an assigned WCA ID at the persons first competition', (done) => {
-      mockWcaResultsClient.getPersonCompetitions.and.resolveTo({data: [{id: 'TestComp2024'}]});
-      const wcif = {
-        id: 'TestComp2024',
-        schedule: {startDate: '2024-06-15'},
-        persons: [{
-          name: 'New Person',
-          registrantId: 1,
-          wcaId: '2024PERS01',
-          countryIso2: 'IE',
-          roles: [],
-          registration: {status: 'accepted', eventIds: ['333']},
-        }],
-      } as unknown as WCIF;
-
-      service['getAssignedNewcomerWcaIds'](wcif).subscribe(result => {
-        expect(result).toEqual({data: ['2024PERS01'], outcome: 'ok'});
-        done();
-      });
+    it('should not know the newcomers when a WCA ID could not be checked', () => {
+      load(makeCompetitionInfo('results_pending'));
+      expect(sources?.assignedNewcomerWcaIds).toBeNull();
     });
   });
 });

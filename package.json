@@ -15,7 +15,6 @@
     "@angular/platform-browser": "19.2.18",
     "@angular/platform-browser-dynamic": "19.2.18",
     "@angular/router": "19.2.18",
-    "@hey-api/client-fetch": "^0.13.1",
     "@wca/helpers": "^1.1.7",
     "file-saver": "^2.0.5",
     "gh-pages": "^6.3.0",
@@ -35,7 +34,8 @@
     "e2e:open": "start-server-and-test 'bun run start' http://localhost:4200 'bun run cy:open'",
     "test": "ng test --no-watch",
     "lint": "ng lint",
-    "generate-api": "openapi-ts"
+    "generate-api": "openapi-ts",
+    "update-openapi": "bun scripts/update-openapi.ts"
   },
   "devDependencies": {
     "@angular-devkit/build-angular": "19.2.19",

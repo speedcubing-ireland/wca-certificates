@@ -42,7 +42,7 @@ Originally forked from https://github.com/Goosly/wca-certificates
 - **Angular Material** for UI components
 - **PDFMake** for client-side PDF generation
 - **@wca/helpers** for WCA data models
-- **@hey-api/openapi-ts** for WCA API client generation
+- **@hey-api/openapi-ts** for WCA API types (requests go through Angular's `HttpClient`)
 - **Bun** for package management and scripts
 
 ## Development
@@ -57,13 +57,14 @@ Originally forked from https://github.com/Goosly/wca-certificates
 bun install
 ```
 
-Regenerate the WCA API client after updating `openapi/wca.yaml` (trimmed to the three endpoints this app uses):
+`openapi/wca.yaml` is generated from the WCA's own OpenAPI spec, trimmed to the operations this app uses. To refresh it from a checkout of [worldcubeassociation.org](https://github.com/thewca/worldcubeassociation.org) and regenerate the types in `src/wca-api`:
 
 ```bash
+bun run update-openapi ../worldcubeassociation.org
 bun run generate-api
 ```
 
-CI verifies that committed generated client output matches the spec.
+To use another endpoint, add its `operationId` to `OPERATIONS` in `scripts/update-openapi.ts`. CI verifies that the committed types match the spec.
 
 ### Running Locally
 
@@ -163,7 +164,11 @@ If the WCA OAuth app only has the production GitHub Pages URL registered, the po
 ## Data Sources
 
 - **Competition list:** [speedcubing-ireland/wca-analysis](https://github.com/speedcubing-ireland/wca-analysis)
-- **WCIF:** `GET /api/v0/competitions/{id}/wcif/version/2` (event list, persons, templates; v2 exposes Dual Rounds via `linkedRounds`)
-- **Results sources**, in priority order: integrated live results (`GET /api/v1/competitions/{id}/live/rounds/{roundId}`), submitted `GET /api/v0/competitions/{id}/results`, the submitted `GET /api/v0/competitions/{id}/podiums` summary (podiums only), then the WCIF. Both halves of a Dual Round are ranked together.
-- **Podium results:** each event's final round (or final Dual Round)
-- **Newcomer certificates:** the first 3x3x3 round (or first Dual Round); assigned same-year WCA IDs are verified using `GET /api/v0/persons/{id}/competitions`
+- **WCIF:** `GET /api/v0/competitions/{id}/wcif/version/2` (events, persons, templates; v2 marks Dual Rounds with `linkedRounds`). The WCA caches it for 5 minutes unless you manage the competition, so its results are only a last resort.
+- **Competition status:** `GET /api/v1/competitions/{id}` decides which results to load:
+  1. **Posted results** (`status: results_posted`): `GET /api/v1/competitions/{id}/results`, every round keyed by its WCIF id.
+  2. **Live results** (otherwise): `GET /api/v1/competitions/{id}/live/rounds/{roundId}` for each round certificates need. These hold results entered with the WCA's own scoretaking *and* results synced from tools like WCA Live, and are never cached.
+  3. **WCIF results:** used for a round when neither of the above has any.
+- **Ranking:** every source carries the WCA's own position (`global_pos`, or `ranking` in the WCIF), which already accounts for Dual Rounds, Head-to-Head finals and tie-breaks. Rankings are only computed by format when a position is missing, and among newcomers.
+- **Podium results:** each event's final round (or final Dual Round). While the competition is running, rounds where not every competitor has finished are flagged as "Results still being entered".
+- **Newcomer certificates:** the first 3x3x3 round (or first Dual Round). Once the competition is over, registrants with a WCA ID from that year are checked with `GET /api/v0/persons/{id}/competitions`, since newcomers get their WCA IDs when results are processed.

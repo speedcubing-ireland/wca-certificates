@@ -1,0 +1,120 @@
+{
+  "id": "333-r1",
+  "format": "a",
+  "scrambleSetCount": 5,
+  "round_id": 1001,
+  "state_hash": "",
+  "completed_competitors": 2,
+  "competitors": [
+    {
+      "id": 11,
+      "registrant_id": 1,
+      "user_id": 101,
+      "wca_id": "2015DOEJ01",
+      "name": "John Doe",
+      "country_iso2": "IE"
+    },
+    {
+      "id": 12,
+      "registrant_id": 2,
+      "user_id": 102,
+      "wca_id": "2016SMIJ01",
+      "name": "Jane Smith",
+      "country_iso2": "IE"
+    },
+    {
+      "id": 13,
+      "registrant_id": 3,
+      "user_id": 103,
+      "wca_id": "2017WILB01",
+      "name": "Bob Wilson",
+      "country_iso2": "IE"
+    }
+  ],
+  "results": [
+    {
+      "registration_id": 12,
+      "global_pos": 1,
+      "local_pos": 1,
+      "round_wcif_id": "333-r1",
+      "best": 845,
+      "average": 901,
+      "single_record_tag": null,
+      "average_record_tag": null,
+      "advancing": false,
+      "advancing_questionable": false,
+      "last_attempt_entered_at": "2024-06-15T10:00:00Z",
+      "attempts": [
+        {
+          "attempt_number": 1,
+          "value": 901
+        },
+        {
+          "attempt_number": 2,
+          "value": 845
+        },
+        {
+          "attempt_number": 3,
+          "value": 950
+        },
+        {
+          "attempt_number": 4,
+          "value": 880
+        },
+        {
+          "attempt_number": 5,
+          "value": 922
+        }
+      ]
+    },
+    {
+      "registration_id": 11,
+      "global_pos": 2,
+      "local_pos": 2,
+      "round_wcif_id": "333-r1",
+      "best": 870,
+      "average": 930,
+      "single_record_tag": null,
+      "average_record_tag": null,
+      "advancing": false,
+      "advancing_questionable": false,
+      "last_attempt_entered_at": "2024-06-15T10:05:00Z",
+      "attempts": [
+        {
+          "attempt_number": 1,
+          "value": 930
+        },
+        {
+          "attempt_number": 2,
+          "value": 870
+        },
+        {
+          "attempt_number": 3,
+          "value": 999
+        },
+        {
+          "attempt_number": 4,
+          "value": 915
+        },
+        {
+          "attempt_number": 5,
+          "value": 945
+        }
+      ]
+    },
+    {
+      "registration_id": 13,
+      "global_pos": null,
+      "local_pos": null,
+      "round_wcif_id": "333-r1",
+      "best": 0,
+      "average": 0,
+      "single_record_tag": null,
+      "average_record_tag": null,
+      "advancing": false,
+      "advancing_questionable": false,
+      "last_attempt_entered_at": null,
+      "attempts": []
+    }
+  ]
+}

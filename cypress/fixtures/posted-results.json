@@ -1,0 +1,115 @@
+[
+  {
+    "wcif_id": "333-r1",
+    "event_id": "333",
+    "round_type_id": "f",
+    "format_id": "a",
+    "ranking_mode": "round",
+    "results": [
+      {
+        "id": 1,
+        "pos": 1,
+        "global_pos": 1,
+        "best": 892,
+        "average": 1023,
+        "attempts": [
+          1102,
+          892,
+          1056,
+          1023,
+          1011
+        ],
+        "wca_id": "2015DOEJ01",
+        "name": "John Doe",
+        "country_iso2": "IE",
+        "regional_single_record": null,
+        "regional_average_record": null
+      },
+      {
+        "id": 2,
+        "pos": 2,
+        "global_pos": 2,
+        "best": 945,
+        "average": 1145,
+        "attempts": [
+          1203,
+          945,
+          1156,
+          1076,
+          1203
+        ],
+        "wca_id": "2016SMIJ01",
+        "name": "Jane Smith",
+        "country_iso2": "IE",
+        "regional_single_record": null,
+        "regional_average_record": null
+      },
+      {
+        "id": 3,
+        "pos": 3,
+        "global_pos": 3,
+        "best": 1023,
+        "average": 1234,
+        "attempts": [
+          1345,
+          1023,
+          1234,
+          1123,
+          1345
+        ],
+        "wca_id": "2017WILB01",
+        "name": "Bob Wilson",
+        "country_iso2": "IE",
+        "regional_single_record": null,
+        "regional_average_record": null
+      }
+    ]
+  },
+  {
+    "wcif_id": "222-r1",
+    "event_id": "222",
+    "round_type_id": "f",
+    "format_id": "a",
+    "ranking_mode": "round",
+    "results": [
+      {
+        "id": 4,
+        "pos": 1,
+        "global_pos": 1,
+        "best": 234,
+        "average": 345,
+        "attempts": [
+          345,
+          234,
+          356,
+          334,
+          345
+        ],
+        "wca_id": "2016SMIJ01",
+        "name": "Jane Smith",
+        "country_iso2": "IE",
+        "regional_single_record": null,
+        "regional_average_record": null
+      },
+      {
+        "id": 5,
+        "pos": 2,
+        "global_pos": 2,
+        "best": 289,
+        "average": 398,
+        "attempts": [
+          398,
+          289,
+          407,
+          389,
+          398
+        ],
+        "wca_id": "2015DOEJ01",
+        "name": "John Doe",
+        "country_iso2": "IE",
+        "regional_single_record": null,
+        "regional_average_record": null
+      }
+    ]
+  }
+]

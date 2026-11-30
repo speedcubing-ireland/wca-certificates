@@ -12,12 +12,13 @@
       var token = params.get('access_token');
       var expiresIn = Number(params.get('expires_in'));
       if (token) {
-        localStorage.setItem('wca_access_token', token);
+        // Expiry first: the app reacts to the token being written, and must see its expiry.
         if (Number.isFinite(expiresIn) && expiresIn > 0) {
           localStorage.setItem('wca_access_token_expires_at', String(Date.now() + expiresIn * 1000));
         } else {
           localStorage.removeItem('wca_access_token_expires_at');
         }
+        localStorage.setItem('wca_access_token', token);
       }
       window.close();
     })();
